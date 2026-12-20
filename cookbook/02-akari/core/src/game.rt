@@ -478,6 +478,11 @@ impl Game {
         }
     }
 
+    /// The camera of the last frame drawn.
+    pub fn camera(&self) -> Camera {
+        self.cam
+    }
+
     /// What the web page should show over the picture: a kind, then lines, split by `|`.
     pub fn caption(&self) -> Vec<u8> {
         let mut c: Vec<u8> = Vec::new();

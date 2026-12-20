@@ -4,10 +4,9 @@
 <meta charset="utf-8">
 <title>AKARI 灯り</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
 <style>
   html, body { margin: 0; height: 100%; background: #05050c; overflow: hidden; }
-  #term { position: absolute; inset: 0; }
+  #view { position: absolute; inset: 0; display: block; }
   #veil {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 18px; background: radial-gradient(#141030, #05050c 70%);
@@ -36,7 +35,7 @@
 </style>
 </head>
 <body>
-<div id="term"></div>
+<canvas id="view"></canvas>
 <div id="caption"></div>
 <div id="hud" style="display:none">
   <span><b id="wisps">灯 0/5</b> wisps home</span>
@@ -51,31 +50,19 @@
     sound on — headphones recommended</div>
   <div class="go">click to begin</div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.min.js"></script>
 <script>
 "use strict";
-// ---------------------------------------------------------------- terminal and ttyd protocol
+// AKARI's display. The game (Rattle, proved) renders the scene and sends, for each cell, what it
+// shows (a material) and its lit color. This page only styles them, in layers:
+//   1. a painted ground: the colors, blurred and darkened;
+//   2. flat ground (grass, paths, stone, water) as large, sparse glyphs anchored to the world;
+//   3. everything that stands (walls, roofs, trees, lanterns) as small, dense glyphs;
+//   4. characters as small glyphs that ripple in the wind, shedding streams of letters;
+//   5. light: a soft bloom around lanterns, and a vignette.
+
+// ---------------------------------------------------------------- ttyd protocol
 // ttyd 1.7: the socket speaks "tty". The client opens with a JSON hello, then sends
 // '0' + input and '1' + JSON size; the server sends '0' + output.
-const term = new Terminal({
-  fontFamily: 'Menlo, "DejaVu Sans Mono", "Courier New", monospace',
-  fontSize: 7, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
-  disableStdin: false, allowProposedApi: true,
-  theme: { background: "#05050c", foreground: "#d8d4e8", cursor: "#05050c" },
-});
-const fit = new FitAddon.FitAddon();
-term.loadAddon(fit);
-term.open(document.getElementById("term"));
-// The GPU draws the cells: the default renderer cannot keep up with this many.
-try {
-  const gl = new WebglAddon.WebglAddon();
-  gl.onContextLoss(() => gl.dispose());
-  term.loadAddon(gl);
-} catch (e) { console.warn("WebGL renderer unavailable", e); }
-fit.fit();
-
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 let ws = null;
@@ -94,76 +81,292 @@ function connect() {
   ws = new WebSocket(proto + "//" + location.host + location.pathname.replace(/\/?$/, "/") + "ws", ["tty"]);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
-    ws.send(enc.encode(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows })));
-    // Tells the game a page is here: text then comes as captions, not in the cells.
-    send("0", new Uint8Array([0x80]));
+    ws.send(enc.encode(JSON.stringify({ AuthToken: "", columns: grid.cols, rows: grid.rows })));
+    // 0x90: a canvas page is here (cells, not text). 0x80: it reports held keys.
+    send("0", new Uint8Array([0x90, 0x80]));
   };
   ws.onmessage = (e) => {
     const data = new Uint8Array(e.data);
-    if (data[0] === 48) term.write(data.subarray(1));
+    if (data[0] === 48) feed(data.subarray(1));
   };
-  ws.onclose = () => { term.write("\r\n\x1b[0m\x1b[?25h  The lantern went out. Reload the page to play again.\r\n"); };
+  ws.onclose = () => { lost = true; };
+}
+let lost = false;
+
+// ---------------------------------------------------------------- the cell stream
+// F0 cols:u16 rows:u16 camx:u32 camy:u32 tw:u8 | F1 row:u16 col:u16 n:u16 (mat:u8 rgb565:u16)*n | F2
+// Sound and caption cues come between, as ESC ] 7701 ; text BEL.
+const COORD = 1 << 20;
+const scene = { cols: 0, rows: 0, mat: new Uint8Array(0), rgb: new Uint32Array(0), camx: 0, camy: 0, tw: 24 };
+let pending = new Uint8Array(0);
+
+function feed(chunk) {
+  const buf = new Uint8Array(pending.length + chunk.length);
+  buf.set(pending); buf.set(chunk, pending.length);
+  let i = 0;
+  const u16 = (k) => buf[k] | (buf[k + 1] << 8);
+  const u32 = (k) => (buf[k] | (buf[k + 1] << 8) | (buf[k + 2] << 16)) + buf[k + 3] * 16777216;
+  while (i < buf.length) {
+    const b = buf[i];
+    if (b === 0xF0) {
+      if (i + 14 > buf.length) break;
+      const cols = u16(i + 1), rows = u16(i + 3);
+      if (cols !== scene.cols || rows !== scene.rows) {
+        scene.cols = cols; scene.rows = rows;
+        scene.mat = new Uint8Array(cols * rows);
+        scene.rgb = new Uint32Array(cols * rows);
+      }
+      scene.camx = u32(i + 5) - COORD; scene.camy = u32(i + 9) - COORD; scene.tw = buf[i + 13];
+      i += 14;
+    } else if (b === 0xF1) {
+      if (i + 7 > buf.length) break;
+      const row = u16(i + 1), col = u16(i + 3), n = u16(i + 5);
+      if (i + 7 + n * 3 > buf.length) break;
+      let k = i + 7, at = row * scene.cols + col;
+      for (let j = 0; j < n; j++, k += 3, at++) {
+        if (at < scene.mat.length) {
+          scene.mat[at] = buf[k];
+          const c = buf[k + 1] | (buf[k + 2] << 8);
+          const r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
+          scene.rgb[at] = ((r * 255 / 31) << 16) | ((g * 255 / 63) << 8) | (bl * 255 / 31);
+        }
+      }
+      i = k;
+    } else if (b === 0xF2) {
+      i += 1;
+    } else if (b === 0x1B) {
+      if (i + 1 >= buf.length) break;
+      if (buf[i + 1] !== 0x5D) { i += 1; continue; }
+      const end = buf.indexOf(7, i + 2);
+      if (end < 0) break;
+      const text = dec.decode(buf.subarray(i + 2, end));
+      if (text.startsWith("7701;")) cue(text.slice(5));
+      i = end + 1;
+    } else {
+      i += 1; // text from before the page announced itself, or the terminal's own bytes
+    }
+  }
+  pending = buf.slice(i);
 }
 
-term.onData((d) => send("0", d));
-term.onBinary((d) => send("0", Uint8Array.from(d, (c) => c.charCodeAt(0))));
-function refit() {
-  fit.fit();
-  send("1", JSON.stringify({ columns: term.cols, rows: term.rows }));
-}
-window.addEventListener("resize", refit);
+// ---------------------------------------------------------------- materials
+// Voxel faces are `kind * 4 + face` (1 top, 2 left, 3 right); 0 sky, 1 star, 2 figure.
+const K = { GRASS: 1, DIRT: 2, PATH: 3, STONE: 4, WOOD: 5, ROOF: 6, PAPER: 7, LIT: 8, WATER: 9, SNOW: 10,
+  BLOSSOM: 11, BARK: 12, TORII: 13, LANTERN: 14, PINE: 15, PLANK: 16, SAND: 17, MAPLE: 18, FLOAT: 19, REED: 20 };
+const FLAT = new Set([K.GRASS, K.DIRT, K.PATH, K.STONE, K.WATER, K.SNOW, K.SAND, K.PLANK]);
+const SPARSE = {
+  [K.GRASS]: "/|i!/|,'/|", [K.DIRT]: ".:-~;=+", [K.PATH]: "+=~-;<>:", [K.SAND]: ".:~-;",
+  [K.STONE]: "+=<>~-;", [K.SNOW]: ".:*+", [K.PLANK]: "=-=+=",
+};
+const WATER_FLOW = "~-->-~--<-->";
+const DENSE = {
+  side: ":;|!", [K.WOOD]: "|!lIH#", [K.BARK]: "|!lI1j", [K.TORII]: "#H=|I", [K.PLANK]: "=#H|",
+  [K.ROOF]: "=-~", [K.PAPER]: "#H=+", [K.LIT]: "#H@=+", [K.LANTERN]: "@O0*", [K.FLOAT]: "@O*",
+  [K.BLOSSOM]: "aoxzjtf*%&@", [K.PINE]: "aoNHMjzxft", [K.MAPLE]: "aoxzj%&*", [K.REED]: "'|!l",
+  figure: "sxzZS2NHM8@W",
+};
 
-// Resolution: a smaller font means more cells, so more pixels for the game to draw.
-const SIZES = [3, 4, 5, 6, 7, 8, 10, 12];
-function resolution(step) {
-  const i = Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(term.options.fontSize) + step));
-  term.options.fontSize = SIZES[i];
-  refit();
+function hash(x, y) {
+  let h = (x * 374761393 + y * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
 }
-// Zoom: the wheel brings the camera closer or farther.
+
+// ---------------------------------------------------------------- canvas and grid
+const canvas = document.getElementById("view");
+const ctx = canvas.getContext("2d", { alpha: false });
+const paint = document.createElement("canvas");
+const pctx = paint.getContext("2d");
+const SIZES = [[4, 7], [5, 8], [6, 10], [7, 12], [8, 14], [10, 17]];
+let sizeIndex = 1;
+const grid = { cw: 5, ch: 8, cols: 0, rows: 0, w: 0, h: 0, dpr: 1 };
+
+function layout() {
+  [grid.cw, grid.ch] = SIZES[sizeIndex];
+  grid.dpr = window.devicePixelRatio || 1;
+  grid.w = window.innerWidth; grid.h = window.innerHeight;
+  canvas.width = Math.round(grid.w * grid.dpr); canvas.height = Math.round(grid.h * grid.dpr);
+  canvas.style.width = grid.w + "px"; canvas.style.height = grid.h + "px";
+  grid.cols = Math.min(1600, Math.floor(grid.w / grid.cw));
+  grid.rows = Math.min(400, Math.floor(grid.h / grid.ch));
+  send("1", JSON.stringify({ columns: grid.cols, rows: grid.rows }));
+}
+window.addEventListener("resize", layout);
+
+// ---------------------------------------------------------------- wind and streams
+const streams = [];
+function wind(t) { return 0.55 + 0.45 * Math.sin(t * 0.6) * Math.sin(t * 0.23 + 1); }
+
+// ---------------------------------------------------------------- drawing
+const css = (r, g, b, a = 1) => `rgba(${r | 0},${g | 0},${b | 0},${a})`;
+
+function draw(now) {
+  requestAnimationFrame(draw);
+  const t = now / 1000;
+  const { cols, rows, mat, rgb } = scene;
+  const W = grid.w, H = grid.h;
+  ctx.setTransform(grid.dpr, 0, 0, grid.dpr, 0, 0);
+  ctx.fillStyle = "#06090b";
+  ctx.fillRect(0, 0, W, H);
+  if (!cols) return;
+  // Cells on screen: the game's grid may lag a resize by a frame, so scale it to fit.
+  const cw = W / cols, ch = H / rows;
+
+  // 1. The painted ground.
+  if (paint.width !== cols || paint.height !== rows) { paint.width = cols; paint.height = rows; }
+  const img = pctx.createImageData(cols, rows);
+  for (let i = 0, p = 0; i < cols * rows; i++, p += 4) {
+    const c = rgb[i];
+    img.data[p] = c >> 16; img.data[p + 1] = (c >> 8) & 255; img.data[p + 2] = c & 255; img.data[p + 3] = 255;
+  }
+  pctx.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.filter = `blur(${(cw * 1.6).toFixed(1)}px) brightness(0.42) saturate(0.85)`;
+  ctx.drawImage(paint, 0, 0, W, H);
+  ctx.restore();
+  ctx.fillStyle = "rgba(8, 28, 30, 0.28)"; // the night's teal
+  ctx.fillRect(0, 0, W, H);
+
+  // 2. Flat ground: large glyphs on a lattice fixed to the world, so they don't swim.
+  const LX = 4, LY = 2; // lattice step, in cells (a cell is 1 x 2 of the game's pixels)
+  const big = Math.round(ch * 2.1);
+  ctx.font = `${big}px Menlo, "DejaVu Sans Mono", monospace`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const ox = ((scene.camx % LX) + LX) % LX, oy = ((Math.floor(scene.camy / 2) % LY) + LY) % LY;
+  for (let r = LY - oy; r < rows; r += LY) {
+    for (let c = LX - ox; c < cols; c += LX) {
+      const i = r * cols + c, m = mat[i], kind = m >> 2, face = m & 3;
+      if (m < 4 || face !== 1 || !FLAT.has(kind)) continue;
+      const wx = (c + scene.camx) / LX | 0, wy = (r + Math.floor(scene.camy / 2)) / LY | 0;
+      const h = hash(wx, wy);
+      let ch1;
+      if (kind === K.WATER) ch1 = WATER_FLOW[((wx - Math.floor(t * 3)) % WATER_FLOW.length + WATER_FLOW.length) % WATER_FLOW.length];
+      else { const set = SPARSE[kind]; ch1 = set[h % set.length]; }
+      if ((h >> 8) % 7 === 0 && kind !== K.WATER) continue; // gaps, so the ground breathes
+      const col = rgb[i], R = col >> 16, G = (col >> 8) & 255, B = col & 255;
+      const lum = (2 * R + 5 * G + B) / 8;
+      const k = 1.5 + (h % 5) * 0.08;
+      ctx.fillStyle = css(Math.min(255, R * k + 10), Math.min(255, G * k + 14), Math.min(255, B * k + 12), Math.min(1, 0.35 + lum / 160));
+      ctx.fillText(ch1, (c + 0.5) * cw, (r + 0.5) * ch);
+    }
+  }
+
+  // 3 and 4. Standing things and characters: one small glyph per cell.
+  ctx.font = `bold ${Math.round(ch * 1.05)}px Menlo, "DejaVu Sans Mono", monospace`;
+  const glows = [];
+  const w = wind(t);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c, m = mat[i];
+      if (m === 0 || m === 255) continue;
+      const col = rgb[i];
+      let R = col >> 16, G = (col >> 8) & 255, B = col & 255;
+      const lum = (2 * R + 5 * G + B) / 8;
+      let x = (c + 0.5) * cw, y = (r + 0.5) * ch, set;
+      if (m === 1) { // a star
+        ctx.fillStyle = css(R, G, B, 0.9);
+        ctx.fillText(lum > 150 ? "+" : ".", x, y);
+        continue;
+      }
+      if (m === 2) {
+        set = DENSE.figure;
+        // The wind: cloth ripples, more toward the hem, gusting.
+        const up = r > 0 ? mat[i - cols] === 2 : false;
+        x += Math.sin(t * 3.1 + r * 0.42 + c * 0.07) * cw * 0.55 * w + Math.sin(t * 7.3 + r * 1.3) * cw * 0.12;
+        // The figure's edge catches the light.
+        const left = c > 0 ? mat[i - 1] === 2 : false;
+        if (!up || !left) { R = R + (255 - R) * 0.3; G = G + (255 - G) * 0.3; B = B + (255 - B) * 0.3; }
+        // Downwind edge: shed a stream of letters now and then.
+        if ((c + 1 >= cols || mat[i + 1] !== 2) && Math.random() < 0.03 * w && streams.length < 320) {
+          streams.push({ x: c + scene.camx, y: r * 2 + scene.camy, vx: 3 + Math.random() * 5, vy: -1 - Math.random() * 2,
+            life: 1, ch: set[(Math.random() * set.length) | 0], R, G, B });
+        }
+      } else {
+        const kind = m >> 2, face = m & 3;
+        if (face === 1 && FLAT.has(kind)) continue; // drawn by the lattice
+        set = DENSE[kind] || DENSE.side;
+        if (kind === K.ROOF && face !== 1) set = face === 2 ? "//\\/" : "\\\\/\\";
+        if (FLAT.has(kind) && face !== 1) set = DENSE.side;
+        if (kind === K.LANTERN || kind === K.FLOAT || kind === K.LIT) {
+          if ((r + c) % 2 === 0) glows.push([x, y, R, G, B]);
+        }
+      }
+      if (lum < 6) continue;
+      const g = set[Math.min(set.length - 1, (lum * set.length / 200) | 0)];
+      const k = m === 2 ? 1.12 : 1.6;
+      ctx.fillStyle = css(Math.min(255, R * k + 8), Math.min(255, G * k + 8), Math.min(255, B * k + 8));
+      ctx.fillText(g, x, y);
+      if (m === 2 && lum > 170 && R > B + 40 && (r + c) % 3 === 0) glows.push([x, y, R, G, B]);
+    }
+  }
+
+  // Streams of letters, carried by the wind, in world coordinates so they stay put as we walk.
+  const dt = 1 / 60;
+  ctx.font = `${Math.round(ch * 0.95)}px Menlo, monospace`;
+  for (let s = streams.length - 1; s >= 0; s--) {
+    const p = streams[s];
+    p.x += p.vx * dt * (0.6 + w); p.y += p.vy * dt + Math.sin(t * 4 + s) * 0.05; p.life -= dt * 0.7;
+    if (p.life <= 0) { streams.splice(s, 1); continue; }
+    ctx.fillStyle = css(p.R, p.G, p.B, p.life * 0.9);
+    ctx.fillText(p.ch, (p.x - scene.camx + 0.5) * cw, ((p.y - scene.camy) / 2 + 0.5) * ch);
+  }
+
+  // 5. Light.
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const rad = cw * 7;
+  for (let g = 0; g < glows.length && g < 400; g++) {
+    const [x, y, R, G, B] = glows[g];
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    grad.addColorStop(0, css(R, G * 0.8, B * 0.5, 0.07));
+    grad.addColorStop(1, css(R, G, B, 0));
+    ctx.fillStyle = grad;
+    ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  }
+  ctx.restore();
+  const v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.3, W / 2, H * 0.55, Math.max(W, H) * 0.75);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.6)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  if (lost) {
+    ctx.fillStyle = "#e8e2f2"; ctx.font = "16px Georgia, serif";
+    ctx.fillText("The lantern went out. Reload the page to play again.", W / 2, H / 2);
+  }
+}
+
+// ---------------------------------------------------------------- keys
+// Held keys go out as one byte, 0x80 | up 1 | down 2 | left 4 | right 8, on change and every
+// 50 ms, so diagonals work. `e.code` is the key's place, so ZQSD on AZERTY is WASD.
+const DIRS = { KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8 };
+const held = new Set();
+function padByte() { let bits = 0; for (const code of held) bits |= DIRS[code] || 0; return 0x80 | bits; }
+function sendPad() { send("0", new Uint8Array([padByte()])); }
+setInterval(() => { if (held.size) sendPad(); }, 50);
+window.addEventListener("blur", () => { held.clear(); sendPad(); });
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code in DIRS) { if (!held.has(e.code)) { held.add(e.code); sendPad(); } e.preventDefault(); return; }
+  if (e.repeat) return;
+  if (e.key === " ") send("0", " ");
+  else if (e.key === "Enter") send("0", "\r");
+  else if (e.key === "e" || e.key === "E") send("0", "e");
+  else if (e.key === "x" || e.key === "X") send("0", "x");
+  else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") send("0", "+");
+  else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") send("0", "-");
+  else if (e.key === "[") { sizeIndex = Math.min(SIZES.length - 1, sizeIndex + 1); layout(); }
+  else if (e.key === "]") { sizeIndex = Math.max(0, sizeIndex - 1); layout(); }
+  else return;
+  e.preventDefault();
+});
+window.addEventListener("keyup", (e) => { if (held.delete(e.code)) sendPad(); });
 let wheelAt = 0;
 window.addEventListener("wheel", (e) => {
   e.preventDefault();
-  e.stopPropagation();
   const now = performance.now();
   if (now - wheelAt < 120) return;
   wheelAt = now;
   send("0", e.deltaY < 0 ? "+" : "-");
-}, { passive: false, capture: true });
-
-// ---------------------------------------------------------------- held keys: 8 directions
-// A terminal repeats only the last key pressed, so two held keys can't make a diagonal.
-// The page tracks what is held and sends one byte, 0x80 | up 1 | down 2 | left 4 | right 8.
-const held = new Set();
-const DIRS = {
-  KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
-};
-function padByte() {
-  let bits = 0;
-  for (const code of held) bits |= DIRS[code] || 0;
-  return 0x80 | bits;
-}
-function sendPad() { send("0", new Uint8Array([padByte()])); }
-// e.code names the physical key, so ZQSD on AZERTY is the same as WASD on QWERTY.
-term.attachCustomKeyEventHandler((e) => {
-  if (["+", "=", "-", "_"].includes(e.key) || e.code === "NumpadAdd" || e.code === "NumpadSubtract") {
-    if (e.type === "keydown") send("0", (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") ? "-" : "+");
-    e.preventDefault();
-    return false;
-  }
-  if ((e.key === "[" || e.key === "]") && !e.ctrlKey && !e.metaKey) {
-    if (e.type === "keydown") resolution(e.key === "[" ? 1 : -1);
-    e.preventDefault();
-    return false;
-  }
-  if (!(e.code in DIRS) || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.type === "keydown") { if (!held.has(e.code)) { held.add(e.code); sendPad(); } }
-  else if (e.type === "keyup") { held.delete(e.code); sendPad(); }
-  e.preventDefault();
-  return false;
-});
-window.addEventListener("blur", () => { held.clear(); sendPad(); });
-setInterval(() => { if (held.size) sendPad(); }, 50);
+}, { passive: false });
 
 // ---------------------------------------------------------------- audio
 // Everything is synthesized: a koto (plucked string), a shakuhachi (breathy flute), bells,
@@ -390,15 +593,15 @@ function cue(text) {
   }
   return true;
 }
-term.parser.registerOscHandler(7701, cue);
 
 // ---------------------------------------------------------------- start
+layout();
+requestAnimationFrame(draw);
 document.getElementById("veil").addEventListener("click", () => {
   document.getElementById("veil").remove();
   startAudio();
   music = new Music("title");
   connect();
-  term.focus();
 });
 </script>
 </body>

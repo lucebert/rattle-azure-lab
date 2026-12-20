@@ -42,6 +42,8 @@ struct Pad {
     bits: u8,
     known: bool,
     quiet: u32,
+    /// The canvas page is connected.
+    canvas: bool,
 }
 
 /// Screen directions to world steps: right is (+1, -1), down is (+1, +1).
@@ -77,6 +79,12 @@ fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
     let mut i = 0;
     while i < n {
         let b = buf[i];
+        // The canvas page announces itself: from then on, frames go out as cells, not text.
+        if b == 0x90 {
+            pad.canvas = true;
+            i += 1;
+            continue;
+        }
         if b >= 0x80 && b < 0x90 {
             pad.bits = b & 0x0f;
             pad.known = true;
@@ -277,7 +285,8 @@ fn main() {
     let mut out: Vec<u8> = Vec::new();
     push_cue(&mut out, b"music=title");
     let mut quit = false;
-    let mut pad = Pad { bits: 0, known: false, quiet: 0 };
+    let mut pad = Pad { bits: 0, known: false, quiet: 0, canvas: false };
+    let mut canvas = false;
     let mut caption: Vec<u8> = Vec::new();
     while !quit {
         let start = now_nanos();
@@ -293,12 +302,21 @@ fn main() {
             }
         }
         let input = read_input(&mut quit, &mut pad);
-        if pad.known {
+        if pad.known || pad.canvas {
             g.web = true;
+        }
+        if pad.canvas && !canvas {
+            canvas = true;
+            screen.invalidate();
         }
         g.step(input);
         g.render(&mut frame, &mut screen);
-        screen.encode(&mut out);
+        if canvas {
+            let cam = g.camera();
+            screen.encode_canvas(&mut out, cam.x, cam.y, cam.tw);
+        } else {
+            screen.encode(&mut out);
+        }
         push_events(&mut out, &g.events);
         if g.web {
             let c = g.caption();

@@ -30,7 +30,7 @@ SPEC.md (the world stays in bounds, the trail is followed, the ending is reachab
 | `build.sh` | Builds the proved game and installs it; nothing is installed if a proof fails. |
 | `tools/` | `mio.py` generates Mio's sprite from shapes; `preview.py` renders it to a PNG. |
 | `play.sh` | Puts the terminal in raw, non-blocking mode and runs the game. |
-| `web/index.html` | The browser page served by ttyd (`--index`): xterm.js, held-key tracking for 8 directions, and the generative Web Audio score and sound effects. Not verified. |
+| `web/index.html` | The browser page served by ttyd (`--index`): a canvas display that styles the game's cells, held-key tracking for 8 directions, and the generative Web Audio score and sound effects. Not verified. |
 
 ## Build and play
 
@@ -47,21 +47,21 @@ two held keys walk diagonally. Space rings the bell, X quits. The mouse wheel or
 zoom (voxels from 4 to 32 pixels wide); in the browser, `[` / `]` change the resolution (the
 font size, so the number of cells, up to 1600 x 400).
 
-Each pixel remembers what it shows (roof, water, grass, wood, paper...), and the ASCII step
-picks glyphs that suit it: slashes on roofs, dashes on water, ticks on grass, bars on wood.
-In the browser, the haiku and the HUD are HTML captions sent by the game as OSC 7701 cues, so
-they stay readable at any resolution.
+## Two displays
 
-In a browser, with sound: serve it with ttyd and this repository's page.
+In a terminal, the game writes colored ASCII itself: each pixel remembers what it shows (roof,
+water, grass, wood...) and the encoder picks glyphs that suit it.
 
-```bash
-ttyd --port 7681 --writable --index web/index.html ./play.sh
-```
+In the browser, the page announces itself (byte `0x90`) and the game switches to cells: for
+each changed span of a row it sends, per cell, the material and the lit color (RGB 565), plus
+the camera (`Screen::encode_canvas` documents the format). The game still decides everything
+that is seen: the scene, light, sprites, camera. The page only styles it, in layers:
 
-A terminal repeats only the last key pressed, so it can't report two held keys. The page
-tracks them itself and sends one byte, `0x80 | up 1 | down 2 | left 4 | right 8`, when they
-change and every 50 ms while any is held; the game stops Mio as soon as they are released.
+1. a painted ground: the cell colors, blurred and darkened;
+2. flat ground as large, sparse glyphs on a lattice fixed to the world (`/ | i !` grass,
+   `-->` water that flows, `+ = < >` stone and paths);
+3. everything that stands (walls, roofs, trees, lanterns) as small, dense glyphs;
+4. characters as small glyphs that ripple in the wind, shedding streams of letters;
+5. a bloom around lanterns and a vignette.
 
-With `AKARI_SHOT=40 SHOT_W=480 SHOT_H=300`, the binary plays 40 scripted frames and writes the
-last framebuffer to standard output as a PPM picture, to look at the scene before it becomes
-ASCII.
+The haiku and the HUD are HTML captions sent by the game as OSC 7701 cues.

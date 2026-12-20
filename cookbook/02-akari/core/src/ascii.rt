@@ -33,7 +33,14 @@ pub const WIDE_TAIL: u32 = 1;
 pub struct Cell {
     pub glyph: u32,
     pub fg: Rgb,
+    /// What the cell shows (`frame::MAT_*` or a voxel face), for the canvas page.
+    pub mat: u8,
+    /// The lit color, before the terminal's vignette and boost: the canvas page styles it.
+    pub base: Rgb,
 }
+
+/// A text cell: the canvas page does not draw these, the terminal does.
+pub const MAT_TEXT: u8 = 255;
 
 #[derive(Drop)]
 pub struct Screen {
@@ -104,7 +111,8 @@ pub fn glyphs_for(m: u8) -> &'static [u8] {
 }
 
 fn same(a: Cell, b: Cell) -> bool {
-    a.glyph == b.glyph && a.fg.r == b.fg.r && a.fg.g == b.fg.g && a.fg.b == b.fg.b
+    a.glyph == b.glyph && a.fg.r == b.fg.r && a.fg.g == b.fg.g && a.fg.b == b.fg.b && a.mat == b.mat
+        && rgb565(a.base) == rgb565(b.base)
 }
 
 /// Rounds a channel so that runs of nearly equal colors share one escape.
@@ -116,7 +124,7 @@ impl Screen {
     pub fn new(cols: usize, rows: usize) -> Screen {
         let cols = crate::num::at_most_us(cols, MAX_COLS);
         let rows = crate::num::at_most_us(rows, MAX_ROWS);
-        let blank = Cell { glyph: b' ' as u32, fg: color::BLACK };
+        let blank = Cell { glyph: b' ' as u32, fg: color::BLACK, mat: frame::MAT_SKY, base: color::BLACK };
         Screen { cols, rows, cells: vec![blank; cols * rows], sent: vec![blank; cols * rows], fresh: true }
     }
 
@@ -125,7 +133,7 @@ impl Screen {
         if i < self.cells.len() {
             self.cells[i]
         } else {
-            Cell { glyph: b' ' as u32, fg: color::BLACK }
+            Cell { glyph: b' ' as u32, fg: color::BLACK, mat: frame::MAT_SKY, base: color::BLACK }
         }
     }
 
@@ -147,7 +155,8 @@ impl Screen {
                 // A cell covers two pixels, one above the other (`CW x CH` is 1 x 2).
                 let up = f.get(col, row * 2);
                 let down = f.get(col, row * 2 + 1);
-                let avg = color::mix(up, down, 128);
+                let raw = color::mix(up, down, 128);
+                let avg = raw;
                 let lu = color::luma(up);
                 let ld = color::luma(down);
                 let peak = if lu > ld { lu } else { ld };
@@ -166,7 +175,8 @@ impl Screen {
                 let glyph = if figure { pick(glyphs_for(frame::MAT_FIGURE), lifted) } else { pick(glyphs_for(mat), lifted) };
                 // Color: the pixels' own color, brightened, since a glyph covers only part of its cell.
                 let fg = quantize(boost(avg));
-                self.set(col, row, Cell { glyph, fg });
+                let cell_mat = if figure { frame::MAT_FIGURE } else { mat };
+                self.set(col, row, Cell { glyph, fg, mat: cell_mat, base: raw });
                 col += 1;
             }
             row += 1;
@@ -187,9 +197,9 @@ impl Screen {
                 c += 1;
                 continue;
             }
-            self.set(c, row, Cell { glyph: cp, fg });
+            self.set(c, row, Cell { glyph: cp, fg, mat: MAT_TEXT, base: fg });
             if cp >= 0x1100 {
-                self.set(c + 1, row, Cell { glyph: WIDE_TAIL, fg });
+                self.set(c + 1, row, Cell { glyph: WIDE_TAIL, fg, mat: MAT_TEXT, base: fg });
                 c += 2;
             } else {
                 c += 1;
@@ -212,7 +222,7 @@ impl Screen {
             let mut col = 0;
             while col < cols {
                 let c = self.get(col, row);
-                self.set(col, row, Cell { glyph: c.glyph, fg: color::scale(c.fg, k) });
+                self.set(col, row, Cell { glyph: c.glyph, fg: color::scale(c.fg, k), mat: c.mat, base: color::scale(c.base, k) });
                 col += 1;
             }
             row += 1;
@@ -286,6 +296,58 @@ impl Screen {
         self.fresh = false;
     }
 
+    /// Appends the cells for the canvas page, in its binary protocol (little-endian):
+    /// `F0 cols:u16 rows:u16 cam_x:u32 cam_y:u32 tw:u8`, where the camera is biased by
+    /// `num::COORD` so it is never negative; then for each changed span of a row
+    /// `F1 row:u16 col:u16 n:u16` and `n` cells of `mat:u8 color:u16` (RGB 565); then `F2`.
+    pub fn encode_canvas(&mut self, out: &mut Vec<u8>, cam_x: i32, cam_y: i32, tw: i32) {
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
+        let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
+        out.push(0xF0);
+        push_u16(out, cols as u32);
+        push_u16(out, rows as u32);
+        push_u32(out, (crate::num::coord(cam_x) + crate::num::COORD) as u32);
+        push_u32(out, (crate::num::coord(cam_y) + crate::num::COORD) as u32);
+        out.push(crate::num::zoom(tw) as u8);
+        let mut row = 0;
+        while row < rows {
+            let start = row * cols;
+            let mut first = cols;
+            let mut last = 0;
+            let mut col = 0;
+            while col < cols {
+                let i = start + col;
+                if i < self.cells.len() && i < self.sent.len() && (self.fresh || !same(self.cells[i], self.sent[i])) {
+                    if first == cols {
+                        first = col;
+                    }
+                    last = col;
+                }
+                col += 1;
+            }
+            if first < cols && last >= first {
+                out.push(0xF1);
+                push_u16(out, row as u32);
+                push_u16(out, first as u32);
+                push_u16(out, crate::num::at_most_us(last - first, MAX_COLS) as u32 + 1);
+                let mut col = first;
+                while col <= last && col < cols {
+                    let i = start + col;
+                    let c = if i < self.cells.len() { self.cells[i] } else { Cell { glyph: b' ' as u32, fg: color::BLACK, mat: frame::MAT_SKY, base: color::BLACK } };
+                    out.push(c.mat);
+                    push_u16(out, rgb565(c.base));
+                    if i < self.sent.len() {
+                        self.sent[i] = c;
+                    }
+                    col += 1;
+                }
+            }
+            row += 1;
+        }
+        out.push(0xF2);
+        self.fresh = false;
+    }
+
     /// Makes the next `encode` redraw everything, for example after a resize.
     pub fn invalidate(&mut self) {
         self.fresh = true;
@@ -327,6 +389,25 @@ fn sqrt_bit(r: u32, bit: u32, n: u32) -> u32
 {
     let t = r + bit;
     if t * t <= n { t } else { r }
+}
+
+/// A color in 16 bits: 5 of red, 6 of green, 5 of blue.
+pub fn rgb565(c: Rgb) -> u32
+    ensures { result < 65536 }
+{
+    // Sums of disjoint bit fields, so the bound is plain arithmetic.
+    (c.r as u32 / 8) * 2048 + (c.g as u32 / 4) * 32 + c.b as u32 / 8
+}
+
+/// The low 16 bits of `v`, little-endian.
+pub fn push_u16(out: &mut Vec<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+}
+
+pub fn push_u32(out: &mut Vec<u8>, v: u32) {
+    push_u16(out, v & 0xFFFF);
+    push_u16(out, v >> 16);
 }
 
 pub fn push_bytes(out: &mut Vec<u8>, s: &[u8]) {
