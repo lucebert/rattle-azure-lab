@@ -62,6 +62,9 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
 - each solid thing is a dark painted shape with letters on it, chosen and colored from a
   palette per material, with contours where materials meet;
 - flat ground is a blurred painting under large, sparse glyphs fixed to the world;
+- The page grades the world so it reads as Japan at night: vermilion torii, pink blossom, red
+  maple, kawara roofs as rows of round tile ends, paper walls as shoji (a dark lattice on light
+  washi), a haze over the water, sakura petals drifting on the wind against the camera.
 - Mio is a body in 3D, built like Cinder Vigil's keeper: surfaces (a long coat open in front
   whose sides follow the legs, a torso lathed around the spine, bag sleeves lined in red, a
   wide sugegasa) and rounded parts on a skeleton, posed every frame (a ninja run driven by
