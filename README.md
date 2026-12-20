@@ -60,6 +60,14 @@ bazel test //tests/runner/stack:stack_test     # runs a crate's #[test] function
 
 See the [Rattle guide](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md).
 
+## Cookbook
+
+Visual programs written in Rattle and run on this VM: see [`cookbook/`](cookbook/).
+
+| Recipe | What it shows |
+|---|---|
+| [01 - Yokai Night](cookbook/01-yokai-night/) | A real-time ASCII game with dynamic lighting, in Rattle's Rust dialect |
+
 ## Costs and cleanup
 
 A `Standard_D16s_v5` costs a few euros per hour while running (check the

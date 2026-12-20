@@ -1,0 +1,11 @@
+[package]
+name = "yokai-night"
+version = "0.1.0"
+edition = "2021"
+description = "A real-time ASCII night walk through a haunted Japanese village, written in Rattle's Rust dialect."
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

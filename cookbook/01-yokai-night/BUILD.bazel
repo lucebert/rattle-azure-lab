@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Rust dialect (.rs files): Rattle proves the program free of undefined
+# behavior with no handwritten proofs. `o3 = True` for an optimized binary.
+rattle_binary(
+    name = "yokai-night",
+    o3 = True,
+    deps = ["@rattle//library/std"],
+)
