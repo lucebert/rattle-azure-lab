@@ -55,84 +55,75 @@ class Canvas:
 
 
 def mio(step):
-    """Mio as a wandering samurai, three-quarter view facing right: 96 x 152 units, 2 points
-    a unit.
+    """Mio as a dark wandering samurai, three-quarter view facing right: 96 x 152 units, 2
+    points a unit.
 
-    A dark figure with one warm accent: a wide straw sugegasa tilted low over her eyes, a long
-    charcoal haori flaring back in the wind, a red scarf streaming behind, crimson at the
-    chest, slate hakama, a long katana through the obi, and the lantern on its pole.
+    A wide straw sugegasa pulled low hides her face; only the shade under it shows. A long
+    charcoal robe falls to the ground and hides her feet, its hem swinging with her steps; a
+    red scarf streams behind with her ponytail; a long katana through the gold obi; the lantern
+    on its pole.
     """
     c = Canvas(96, 152, 2)
-    s = 1 if step else 0
+    s = 2 if step else -2
     # Behind everything: the scarf's long tails and the ponytail, flying back.
-    c.poly([(42, 46), (46, 52), (30, 58), (14, 66), (2, 72), (6, 66), (20, 58), (32, 50)], 'F')
-    c.poly([(40, 50), (44, 54), (28, 64), (16, 74), (8, 80), (12, 72), (24, 62)], 'F')
-    c.poly([(36, 26), (42, 30), (34, 44), (22, 56), (14, 60), (20, 50), (28, 38)], 'h')
+    c.poly([(42, 52), (46, 58), (30, 64), (14, 72), (2, 78), (6, 72), (20, 64), (32, 56)], 'F')
+    c.poly([(40, 56), (44, 60), (28, 70), (16, 80), (8, 86), (12, 78), (24, 68)], 'F')
+    c.poly([(36, 36), (42, 40), (34, 54), (22, 66), (14, 70), (20, 60), (28, 48)], 'h')
     # The katana's scabbard, long, sweeping back from the hip.
-    c.line((62, 84), (6, 104), 2.0, 'K')
-    c.line((8, 103), (4, 104.5), 2.2, 'u')
-    # The haori: a long coat from the shoulders, its back hem flaring out behind her.
-    c.poly([(30, 48), (54, 48), (58, 70), (60, 112), (52, 120), (30, 124), (14, 126), (4, 120),
-            (16, 100), (22, 76)], 'C')
-    # A white crest on the coat's back.
-    c.ellipse(24, 64, 3.2, 3.2, 'w', only='C')
-    c.ellipse(24, 64, 1.6, 1.6, 'C', only='w')
-    # Far sleeve, wide, with a red lining at the cuff.
-    c.poly([(28, 52), (38, 50), (40, 74), (36, 106), (22, 110), (18, 100), (22, 76)], 'C')
-    c.poly([(20, 104), (36, 102), (36, 106), (22, 110)], 'l')
-    # The kimono showing between the coat's open fronts, then the hakama.
-    c.poly([(38, 50), (54, 50), (58, 78), (60, 90), (34, 90), (36, 70)], 'R')
-    c.poly([(33, 88), (61, 88), (68, 140), (55 + s, 141), (48, 114), (41, 141), (28 - s, 140)], 'H')
-    for (x0, x1) in ((40, 36), (47, 46), (54, 57), (59, 64)):
-        c.line((x0, 92), (x1, 138), 0.5, 'G', only='H')
-    # The coat's near front panel, falling past the hip.
-    c.poly([(52, 50), (57, 52), (60, 80), (62, 112), (56, 114), (56, 82)], 'C')
-    # The obi, the hilt and guard crossing it.
-    c.poly([(34, 78), (59, 78), (60, 90), (33, 90)], 'o', only='RH')
-    c.line((34, 84), (60, 84), 0.7, 'c', only='o')
-    c.ellipse(62, 83, 1.5, 3.4, 'u')
-    c.line((63, 82), (78, 75), 1.6, 'j')
-    c.ellipse(78.5, 74.8, 1.3, 1.3, 'u')
+    c.line((62, 86), (6, 106), 2.0, 'K')
+    c.line((8, 105), (4, 106.5), 2.2, 'u')
+    # The robe: from the shoulders to the ground, wide at the hem, flaring back behind her.
+    c.poly([(32, 52), (56, 52), (60, 74), (64, 110), (70, 140 + s / 2), (72, 148), (52, 150),
+            (30, 150), (12, 148), (6, 142), (16, 116), (24, 80)], 'C')
+    # The hem's fold, which swings with each step.
+    c.line((40 + s, 112), (38 + 2 * s, 148), 0.6, 'G', only='C')
+    c.line((56 - s, 114), (60 - s, 148), 0.6, 'G', only='C')
+    c.poly([(12, 146), (72, 146), (72, 150), (12, 150)], 'l', only='C')
+    # A white crest on the back.
+    c.ellipse(26, 70, 3.2, 3.2, 'w', only='C')
+    c.ellipse(26, 70, 1.6, 1.6, 'C', only='w')
+    # Far sleeve, wide, its red lining at the cuff.
+    c.poly([(30, 56), (40, 54), (42, 78), (38, 108), (24, 112), (20, 102), (24, 80)], 'C')
+    c.poly([(22, 106), (38, 104), (38, 108), (24, 112)], 'l')
+    # The red kimono showing at the chest, closed by the gold obi.
+    c.poly([(40, 54), (54, 54), (56, 72), (56, 80), (38, 80), (38, 66)], 'R')
+    c.poly([(36, 78), (60, 78), (61, 90), (35, 90)], 'o', only='RC')
+    c.line((36, 84), (61, 84), 0.7, 'c', only='o')
+    c.ellipse(63, 83, 1.5, 3.4, 'u')
+    c.line((64, 82), (79, 75), 1.6, 'j')
+    c.ellipse(79.5, 74.8, 1.3, 1.3, 'u')
     # Collar, and the scarf wound at the neck.
-    c.line((41, 52), (47, 66), 1.4, 'w')
-    c.line((52, 52), (46, 66), 1.4, 'w')
-    c.ellipse(46, 48, 9.5, 4.4, 'F')
-    # Near arm in the coat's sleeve, lined red, the hand on the pole.
-    c.poly([(50, 50), (58, 52), (67, 72), (63, 78), (54, 70)], 'C')
-    c.poly([(54, 70), (67, 72), (66, 96), (57, 100), (51, 90)], 'C')
-    c.poly([(56, 96), (66, 92), (66, 96), (57, 100)], 'l')
-    c.ellipse(67, 75, 3.0, 2.8, 's')
+    c.line((43, 56), (47, 68), 1.4, 'w')
+    c.line((52, 56), (46, 68), 1.4, 'w')
+    c.ellipse(46, 52, 10, 4.6, 'F')
+    # Near arm in the robe's sleeve, lined red, the hand on the pole.
+    c.poly([(50, 54), (58, 56), (67, 74), (63, 80), (54, 72)], 'C')
+    c.poly([(54, 72), (67, 74), (66, 98), (57, 102), (51, 92)], 'C')
+    c.poly([(56, 98), (66, 94), (66, 98), (57, 102)], 'l')
+    c.ellipse(67, 77, 3.0, 2.8, 'd')
     # The pole and the lantern hanging from its tip.
-    c.line((65, 78), (88, 52), 1.0, 'n')
+    c.line((65, 80), (88, 54), 1.0, 'n')
     sway = 1 if step else 0
-    c.line((88, 52), (88 + sway, 64), 0.55, 'n')
-    lx, ly = 88 + sway, 76
+    c.line((88, 54), (88 + sway, 66), 0.55, 'n')
+    lx, ly = 88 + sway, 78
     c.ellipse(lx, ly, 7.0, 10.5, 'L')
     for k in range(-2, 3):
         c.line((lx - 7, ly + k * 4), (lx + 7, ly + k * 4), 0.45, 'x', only='L')
     c.poly([(lx - 5, ly - 12.5), (lx + 5, ly - 12.5), (lx + 5, ly - 9.5), (lx - 5, ly - 9.5)], 'x')
     c.poly([(lx - 5, ly + 9.5), (lx + 5, ly + 9.5), (lx + 5, ly + 12.5), (lx - 5, ly + 12.5)], 'x')
     c.ellipse(lx, ly + 1, 2.8, 4.2, 'y', only='Lx')
-    # Feet: tabi on geta under the hakama's hem, one forward mid-step.
-    for (fx, fy) in (((37, 140), (58, 140)) if not step else ((33, 139), (62, 141))):
-        c.ellipse(fx, fy + 3, 4.6, 2.8, 't')
-        c.poly([(fx - 5.5, fy + 6), (fx + 6.5, fy + 6), (fx + 6.5, fy + 8.5), (fx - 5.5, fy + 8.5)], 'g')
-        c.line((fx - 1, fy + 3), (fx + 3, fy + 4), 0.6, 'z', only='t')
-    # Neck and head: the face in the hat's shade, one glint in the eye.
-    c.poly([(42, 38), (49, 38), (49, 50), (42, 50)], 'd')
-    c.ellipse(46, 31, 10.5, 12, 's')
-    c.poly([(30, 18), (62, 18), (62, 32), (30, 32)], 'd', only='s')
-    c.ellipse(37, 28, 9, 9, 'h')
-    c.poly([(44, 27), (49, 27), (45, 37), (42, 35)], 'h', only='sd')
-    c.ellipse(52, 32, 1.6, 2.2, 'e', only='sd')
-    c.ellipse(52.5, 31.3, 0.7, 0.7, 'y', only='e')
-    c.line((54, 40), (56, 39.5), 0.5, 'm', only='s')
-    # The sugegasa: wide and shallow, tilted down to the front, woven, with a red band.
-    c.poly([(45, 2), (84, 24), (79, 27), (46, 27), (16, 22), (10, 19)], 'k')
-    c.ellipse(47, 23, 36, 3.6, 'k', angle=0.08)
+    # The head, all in the hat's shade: no face shows, only the jaw's edge and the hair.
+    c.poly([(42, 42), (50, 42), (50, 54), (42, 54)], 'v')
+    c.ellipse(46, 40, 10, 10, 'v')
+    c.ellipse(36, 38, 8, 8, 'h')
+    # The sugegasa: wide, pulled low over the face, woven, with a red band.
+    c.poly([(46, 6), (86, 34), (80, 38), (46, 38), (14, 36), (8, 32)], 'k')
+    c.ellipse(47, 35, 40, 4.2, 'k', angle=0.06)
     for k in range(-6, 7):
-        c.line((45, 3), (47 + k * 6, 24 + k * 0.4), 0.3, 'q', only='k')
-    c.line((30, 14), (62, 16), 0.9, 'a', only='kq')
+        c.line((46, 7), (47 + k * 6.4, 36 + k * 0.3), 0.3, 'q', only='k')
+    c.line((28, 24), (64, 26), 1.0, 'a', only='kq')
+    # Under the brim, the deepest shade.
+    c.line((48, 49), (54, 46), 0.5, 'd', only='v')
     return c.rows()
 
 

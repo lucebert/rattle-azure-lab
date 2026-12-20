@@ -530,6 +530,7 @@ const PAL = {
   S: [[40, 8, 14], [220, 80, 78], ".:;irsxzZS2HNM"],
   R: [[40, 8, 14], [220, 80, 78], ".:;irsxzZS2HNM@"],
   C: [[8, 10, 18], [128, 138, 170], ".:;irsxzZS2HNM"],
+  v: [[2, 2, 5], [26, 22, 30], " .:"],
   l: [[60, 8, 12], [230, 70, 64], ".:;+x#"],
   p: [[96, 54, 66], [255, 218, 232], ".+x*o&%@"],
   o: [[62, 40, 14], [255, 214, 120], ".:;xjZ8#@"],
@@ -563,7 +564,7 @@ const PAL = {
   T: [[30, 80, 210], [200, 244, 255], "*~^"],
   r: [[170, 30, 40], [240, 60, 70], "~"],
 };
-const RIGID = new Set("sebmocwfutgnzkqadKj");
+const RIGID = new Set("sebmocwfutgnzkqadKjv");
 const LAMP = new Set("Lxy");
 // How far each streaming part flies, against the body's cloth (1). Body cloth shares one
 // field, so the coat, sleeves and hakama move together and never tear apart.
@@ -628,7 +629,7 @@ function advanceChain(links, dt, t, vx) {
   }
 }
 
-function drawFigure(g, f, dt, t, cam) {
+function drawFigure(g, f, dt, t, cam, mask) {
   const st = actors[f.who];
   // The walk cycle follows the distance walked, so feet don't slide.
   const moved = st.last === null ? 0 : Math.hypot(f.wx - st.last[0], (f.wy - st.last[1]) * 2);
@@ -736,6 +737,7 @@ function drawFigure(g, f, dt, t, cam) {
   g.fillStyle = sh; g.fillRect(-1, -1, 2, 2);
   g.restore();
   g.drawImage(sp.cache, left, top);
+  if (mask) mask.drawImage(sp.cache, left, top);
   if (sp.lamp) {
     const lx = left + (f.mirror ? sp.w - sp.lamp[0] : sp.lamp[0]) * (iw / sp.w), ly = top + sp.lamp[1] * (ih / sp.h);
     const rad = iw * 0.9;
@@ -792,6 +794,34 @@ function moment(now) {
   return { camx: mix(a.camx, b.camx), camy: mix(a.camy, b.camy), figs };
 }
 
+// A canvas the size of the screen, cleared, for the figures' silhouettes.
+let maskCtx = null;
+function silhouettes() {
+  if (!maskCtx) maskCtx = document.createElement("canvas").getContext("2d");
+  const m = maskCtx.canvas;
+  if (m.width !== canvas.width || m.height !== canvas.height) { m.width = canvas.width; m.height = canvas.height; }
+  maskCtx.clearRect(0, 0, m.width, m.height);
+  return maskCtx;
+}
+
+// The game's camera moves by whole cells, 15 times a second: followed as is, it judders
+// (more so on diagonals, where rows come by twos). The view eases after it instead.
+const eye = { x: 0, y: 0, set: false };
+function ease(view, dt) {
+  const far = Math.abs(view.camx - eye.x) > MARGIN_X * 0.9 || Math.abs(view.camy - eye.y) / 2 > MARGIN_Y * 0.9;
+  if (!eye.set || Math.abs(view.camx - eye.x) > scene.tw * 4 || Math.abs(view.camy - eye.y) > scene.tw * 4) {
+    eye.x = view.camx; eye.y = view.camy; eye.set = true;
+  } else {
+    const k = 1 - Math.exp(-dt / (far ? 0.04 : 0.12));
+    eye.x += (view.camx - eye.x) * k;
+    eye.y += (view.camy - eye.y) * k;
+  }
+  // Never further from the game's camera than the margin the world layer has.
+  eye.x = Math.max(view.camx - MARGIN_X, Math.min(view.camx + MARGIN_X, eye.x));
+  eye.y = Math.max(view.camy - MARGIN_Y * 2, Math.min(view.camy + MARGIN_Y * 2, eye.y));
+  view.camx = eye.x; view.camy = eye.y;
+}
+
 let lastT = 0;
 function draw(now) {
   requestAnimationFrame(draw);
@@ -803,16 +833,23 @@ function draw(now) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const view = moment(now);
   if (view) {
+    ease(view, dt);
     // The world layer was set at the latest camera; slide it to the camera of this moment.
     const ox = (scene.camx - view.camx - MARGIN_X) * grid.cw * grid.dpr;
     const oy = ((scene.camy - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
     ctx.drawImage(world.canvas, Math.round(ox), Math.round(oy));
     lanternLight(ctx, view, t);
-    for (const f of view.figs.sort((a, b) => a.wy - b.wy)) drawFigure(ctx, f, dt, t, view);
-    // What stands in front of the figures, see-through, so they show behind it.
+    // The figures, and their silhouettes apart, to know where they can be hidden.
+    const mk = silhouettes();
+    for (const f of view.figs.sort((a, b) => a.wy - b.wy)) drawFigure(ctx, f, dt, t, view, mk);
+    // What stands in front of a figure is drawn again over it, see-through, only where it
+    // covers her: cut the front layer to the silhouettes, then lay it on.
     if (world.front) {
-      ctx.globalAlpha = 0.5;
-      ctx.drawImage(world.frontCanvas, Math.round(ox), Math.round(oy) + 0);
+      mk.globalCompositeOperation = "source-in";
+      mk.drawImage(world.frontCanvas, Math.round(ox), Math.round(oy));
+      mk.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 0.62;
+      ctx.drawImage(mk.canvas, 0, 0);
       ctx.globalAlpha = 1;
     }
   }

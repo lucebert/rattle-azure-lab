@@ -67,7 +67,9 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
 - cloth hangs from a chain of springs: each row follows the one above, late, so it sways in
   gusts and trails when Mio walks or stops; the lantern swings on its pole;
 - what stands in front of a figure is drawn again over it, see-through: the game compares
-  depths over the figure's box and flags those cells (the high bit of the material);
+  depths over the figure's box and flags those cells (the high bit of the material), and the
+  page lays them over the figure's silhouette only;
+- the view eases after the game's camera, which moves by whole cells;
 - the game ticks 15 times a second; the page shows 60 by drawing a moment 110 ms in the
   past, between the two frames around it (camera and figures), with the walk cycle driven by
   the distance walked so feet don't slide;
