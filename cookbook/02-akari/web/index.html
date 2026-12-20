@@ -40,25 +40,29 @@
 <div id="hud" style="display:none">
   <span><b id="wisps">灯 0/5</b> wisps home</span>
   <span><kbd>WASD</kbd>walk</span><span><kbd>SPACE</kbd>bell</span>
-  <span><kbd>wheel</kbd><kbd>+</kbd><kbd>-</kbd>zoom</span><span><kbd>[</kbd><kbd>]</kbd>resolution</span>
+  <span><kbd>wheel</kbd><kbd>+</kbd><kbd>-</kbd>zoom</span>
 </div>
 <div id="veil">
   <h1>灯り</h1>
   <div class="sub">AKARI — a lantern for the way home</div>
   <div class="keys">WASD / ZQSD / arrows: walk (hold two for diagonals) · SPACE: bell · X: quit<br>
-    wheel or + / -: zoom · [ / ]: resolution<br>
+    wheel or + / -: zoom<br>
     sound on — headphones recommended</div>
   <div class="go">click to begin</div>
 </div>
 <script>
 "use strict";
-// AKARI's display. The game (Rattle, proved) renders the scene and sends, for each cell, what it
-// shows (a material) and its lit color. This page only styles them, in layers:
-//   1. a painted ground: the colors, blurred and darkened;
-//   2. flat ground (grass, paths, stone, water) as large, sparse glyphs anchored to the world;
-//   3. everything that stands (walls, roofs, trees, lanterns) as small, dense glyphs;
-//   4. characters as small glyphs that ripple in the wind, shedding streams of letters;
-//   5. light: a soft bloom around lanterns, and a vignette.
+// AKARI's display, after the way Cinder Vigil typesets its world. The game (Rattle, proved)
+// renders the scene and sends, for each cell, what it shows (a material) and its lit color;
+// it sends its figures once as high-resolution material masks, then only where they stand.
+// This page sets everything in glyphs:
+//   - each solid thing is a dark painted shape with letters on it, from a palette per material
+//     that runs from recessed folds to lit edges (letters on black read as noise);
+//   - flat ground is a blurred painting under large, sparse glyphs fixed to the world;
+//   - figures are typeset apart, with glyphs about half a cell, so they keep their detail;
+//   - cloth hangs from a chain of springs: each row follows the one above, late, so it
+//     sways in gusts and trails when Mio walks or stops;
+//   - zoom scales the cells, so the world keeps its proportions at every zoom.
 
 // ---------------------------------------------------------------- ttyd protocol
 // ttyd 1.7: the socket speaks "tty". The client opens with a JSON hello, then sends
@@ -66,6 +70,7 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 let ws = null;
+let lost = false;
 
 function send(kind, payload) {
   if (!ws || ws.readyState !== 1) return;
@@ -82,8 +87,8 @@ function connect() {
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send(enc.encode(JSON.stringify({ AuthToken: "", columns: grid.cols, rows: grid.rows })));
-    // 0x90: a canvas page is here (cells, not text). 0x80: it reports held keys.
-    send("0", new Uint8Array([0x90, 0x80]));
+    // 0x90: a canvas page (cells, not text). 0x80: it reports held keys. Then the zoom.
+    send("0", new Uint8Array([0x90, 0x80, 0x91 + grid.zoomIndex]));
   };
   ws.onmessage = (e) => {
     const data = new Uint8Array(e.data);
@@ -91,13 +96,16 @@ function connect() {
   };
   ws.onclose = () => { lost = true; };
 }
-let lost = false;
 
-// ---------------------------------------------------------------- the cell stream
-// F0 cols:u16 rows:u16 camx:u32 camy:u32 tw:u8 | F1 row:u16 col:u16 n:u16 (mat:u8 rgb565:u16)*n | F2
-// Sound and caption cues come between, as ESC ] 7701 ; text BEL.
+// ---------------------------------------------------------------- the stream
+// F0 cols:u16 rows:u16 camx:u32 camy:u32 tw:u8, then F1 row:u16 col:u16 n:u16 (mat:u8 rgb565:u16)*n,
+// F2 at the end of the cells, F3 id w:u16 h:u16 letters (a figure's drawing, once),
+// F4 n (id mirror x:u32 y:u32)*n (where the figures stand). Cues: ESC ] 7701 ; text BEL.
 const COORD = 1 << 20;
-const scene = { cols: 0, rows: 0, mat: new Uint8Array(0), rgb: new Uint32Array(0), camx: 0, camy: 0, tw: 24 };
+const scene = { cols: 0, rows: 0, mat: new Uint8Array(0), rgb: new Uint32Array(0), camx: 0, camy: 0, tw: 32,
+  dirty: null, fresh: false };
+const sprites = {};
+let figures = [];
 let pending = new Uint8Array(0);
 
 function feed(chunk) {
@@ -115,6 +123,8 @@ function feed(chunk) {
         scene.cols = cols; scene.rows = rows;
         scene.mat = new Uint8Array(cols * rows);
         scene.rgb = new Uint32Array(cols * rows);
+        scene.dirty = new Uint8Array(rows);
+        scene.dirty.fill(1);
       }
       scene.camx = u32(i + 5) - COORD; scene.camy = u32(i + 9) - COORD; scene.tw = buf[i + 13];
       i += 14;
@@ -127,13 +137,30 @@ function feed(chunk) {
         if (at < scene.mat.length) {
           scene.mat[at] = buf[k];
           const c = buf[k + 1] | (buf[k + 2] << 8);
-          const r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
-          scene.rgb[at] = ((r * 255 / 31) << 16) | ((g * 255 / 63) << 8) | (bl * 255 / 31);
+          scene.rgb[at] = ((((c >> 11) & 31) * 255 / 31) << 16) | ((((c >> 5) & 63) * 255 / 63) << 8) | ((c & 31) * 255 / 31);
         }
       }
+      if (scene.dirty && row < scene.dirty.length) scene.dirty[row] = 1;
       i = k;
     } else if (b === 0xF2) {
+      scene.fresh = true;
       i += 1;
+    } else if (b === 0xF3) {
+      if (i + 6 > buf.length) break;
+      const id = buf[i + 1], w = u16(i + 2), h = u16(i + 4);
+      if (i + 6 + w * h > buf.length) break;
+      sprites[id] = prepareSprite(id, w, h, buf.slice(i + 6, i + 6 + w * h));
+      i += 6 + w * h;
+    } else if (b === 0xF4) {
+      if (i + 2 > buf.length) break;
+      const n = buf[i + 1];
+      if (i + 2 + n * 10 > buf.length) break;
+      const list = [];
+      for (let j = 0, k = i + 2; j < n; j++, k += 10) {
+        if (buf[k]) list.push({ id: buf[k], mirror: !!buf[k + 1], x: u32(k + 2) - COORD, y: u32(k + 6) - COORD });
+      }
+      figures = list;
+      i += 2 + n * 10;
     } else if (b === 0x1B) {
       if (i + 1 >= buf.length) break;
       if (buf[i + 1] !== 0x5D) { i += 1; continue; }
@@ -143,193 +170,462 @@ function feed(chunk) {
       if (text.startsWith("7701;")) cue(text.slice(5));
       i = end + 1;
     } else {
-      i += 1; // text from before the page announced itself, or the terminal's own bytes
+      i += 1; // text sent before the page announced itself
     }
   }
   pending = buf.slice(i);
 }
 
-// ---------------------------------------------------------------- materials
-// Voxel faces are `kind * 4 + face` (1 top, 2 left, 3 right); 0 sky, 1 star, 2 figure.
+// ---------------------------------------------------------------- materials of the world
+// Voxel faces are `kind * 4 + face` (1 top, 2 left, 3 right); 0 sky, 1 star, 2 glowing sprite.
 const K = { GRASS: 1, DIRT: 2, PATH: 3, STONE: 4, WOOD: 5, ROOF: 6, PAPER: 7, LIT: 8, WATER: 9, SNOW: 10,
   BLOSSOM: 11, BARK: 12, TORII: 13, LANTERN: 14, PINE: 15, PLANK: 16, SAND: 17, MAPLE: 18, FLOAT: 19, REED: 20 };
 const FLAT = new Set([K.GRASS, K.DIRT, K.PATH, K.STONE, K.WATER, K.SNOW, K.SAND, K.PLANK]);
-const SPARSE = {
-  [K.GRASS]: "/|i!/|,'/|", [K.DIRT]: ".:-~;=+", [K.PATH]: "+=~-;<>:", [K.SAND]: ".:~-;",
-  [K.STONE]: "+=<>~-;", [K.SNOW]: ".:*+", [K.PLANK]: "=-=+=",
+const GROUND_GLYPHS = {
+  [K.GRASS]: "  .,:'/|i!vY", [K.DIRT]: "  .,:;~-", [K.PATH]: "  .,:;~-", [K.SAND]: "  .,:~-",
+  [K.STONE]: "  .:;+=%", [K.SNOW]: "  .:*+", [K.PLANK]: "  -==#",
 };
-const WATER_FLOW = "~-->-~--<-->";
-const DENSE = {
-  side: ":;|!", [K.WOOD]: "|!lIH#", [K.BARK]: "|!lI1j", [K.TORII]: "#H=|I", [K.PLANK]: "=#H|",
-  [K.ROOF]: "=-~", [K.PAPER]: "#H=+", [K.LIT]: "#H@=+", [K.LANTERN]: "@O0*", [K.FLOAT]: "@O*",
-  [K.BLOSSOM]: "aoxzjtf*%&@", [K.PINE]: "aoNHMjzxft", [K.MAPLE]: "aoxzj%&*", [K.REED]: "'|!l",
-  figure: "sxzZS2NHM8@W",
+const WATER_FLOW = "~--<~-->-~";
+// From recessed to lit: each solid thing reads as a shape lit from one side.
+const SOLID_GLYPHS = {
+  [K.WOOD]: ".,:;!|/(#", [K.BARK]: ".,:;!|/(j", [K.TORII]: ".,:;!|/#", [K.PLANK]: ".,:-=+#",
+  [K.ROOF]: ".,:-~=+*#%", [K.PAPER]: ".,:;+=#", [K.LIT]: ".:;+=*#@", [K.LANTERN]: ".:;*oO@", [K.FLOAT]: ".:*oO@",
+  [K.BLOSSOM]: ".,:;*oa&%@", [K.PINE]: ".,:;ijtfzZN", [K.MAPLE]: ".,:;*oa&%", [K.REED]: ".,'|!l",
+  stone: ".,:;~=+*%#", side: ".,:;!i|",
 };
+const GLOWING = new Set([K.LANTERN, K.FLOAT, K.LIT]);
 
 function hash(x, y) {
-  let h = (x * 374761393 + y * 668265263) | 0;
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-// ---------------------------------------------------------------- canvas and grid
+// ---------------------------------------------------------------- glyph atlases
+// Glyphs as alpha masks at one cell size, so typesetting is plain pixel arithmetic.
+const PRINTABLE = Array.from({ length: 95 }, (_, k) => String.fromCharCode(32 + k)).join("");
+function makeAtlas(gw, gh) {
+  const c = document.createElement("canvas");
+  c.width = gw * PRINTABLE.length; c.height = gh;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.fillStyle = "#fff";
+  g.font = `bold ${Math.max(4, Math.round(gh * 0.98))}px Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  for (let k = 0; k < PRINTABLE.length; k++) g.fillText(PRINTABLE[k], k * gw + gw / 2, gh * 0.55, gw * 1.05);
+  const data = g.getImageData(0, 0, c.width, c.height).data;
+  const masks = new Array(128);
+  for (let k = 0; k < PRINTABLE.length; k++) {
+    const m = new Uint8Array(gw * gh);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) m[y * gw + x] = data[(y * c.width + k * gw + x) * 4 + 3];
+    masks[32 + k] = m;
+  }
+  return { gw, gh, masks };
+}
+
+// Writes one cell into a pixel buffer: an opaque backing (or none), and a glyph over it.
+function setCell(px, stride, atlas, cx, cy, ch, fr, fg, fb, br, bg, bb, ba) {
+  const { gw, gh } = atlas, m = atlas.masks[ch.charCodeAt(0)] || atlas.masks[32];
+  let o = cy * gh * stride + cx * gw;
+  for (let y = 0, k = 0; y < gh; y++, o += stride) {
+    for (let x = 0; x < gw; x++, k++) {
+      const a = m[k];
+      if (a === 0) {
+        px[o + x] = ba ? (255 << 24) | (bb << 16) | (bg << 8) | br : 0;
+      } else {
+        const t = a / 255, u = 1 - t;
+        if (ba) {
+          px[o + x] = (255 << 24) | ((bb * u + fb * t) << 16) | ((bg * u + fg * t) << 8) | (br * u + fr * t);
+        } else {
+          px[o + x] = (a << 24) | (fb << 16) | (fg << 8) | fr;
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- grid and zoom
 const canvas = document.getElementById("view");
 const ctx = canvas.getContext("2d", { alpha: false });
-const paint = document.createElement("canvas");
-const pctx = paint.getContext("2d");
-const SIZES = [[4, 7], [5, 8], [6, 10], [7, 12], [8, 14], [10, 17]];
-let sizeIndex = 1;
-const grid = { cw: 5, ch: 8, cols: 0, rows: 0, w: 0, h: 0, dpr: 1 };
+// Zoom scales the cells. Up close the game draws voxels 32 pixels wide; far away, 16.
+const ZOOM = [0.55, 0.7, 0.85, 1, 1.2, 1.45, 1.75, 2.1];
+const grid = { zoom: 3, zoomIndex: 6, cw: 4, ch: 7, cols: 0, rows: 0, w: 0, h: 0, dpr: 1, atlas: null, figAtlas: null };
 
 function layout() {
-  [grid.cw, grid.ch] = SIZES[sizeIndex];
-  grid.dpr = window.devicePixelRatio || 1;
+  const z = ZOOM[grid.zoom];
+  const far = z < 0.8;
+  grid.zoomIndex = far ? 4 : 6;
+  grid.dpr = Math.min(2, window.devicePixelRatio || 1);
+  const k = far ? 2 : 1;
+  // Cells are whole device pixels, so glyphs stay sharp.
+  const gw = Math.max(4, Math.round(4 * z * k * grid.dpr)), gh = Math.max(7, Math.round(7 * z * k * grid.dpr));
+  grid.cw = gw / grid.dpr; grid.ch = gh / grid.dpr;
   grid.w = window.innerWidth; grid.h = window.innerHeight;
   canvas.width = Math.round(grid.w * grid.dpr); canvas.height = Math.round(grid.h * grid.dpr);
   canvas.style.width = grid.w + "px"; canvas.style.height = grid.h + "px";
-  grid.cols = Math.min(1600, Math.floor(grid.w / grid.cw));
-  grid.rows = Math.min(400, Math.floor(grid.h / grid.ch));
+  grid.cols = Math.min(1600, Math.ceil(grid.w / grid.cw));
+  grid.rows = Math.min(400, Math.ceil(grid.h / grid.ch));
+  grid.atlas = makeAtlas(gw, gh);
+  const fw = Math.max(3, Math.round(gw * 0.45)), fh = Math.max(5, Math.round(gh * 0.42));
+  grid.figAtlas = makeAtlas(fw, fh);
+  for (const id in sprites) sprites[id].cache = null;
+  world.canvas.width = canvas.width; world.canvas.height = canvas.height;
+  if (scene.dirty) scene.dirty.fill(1);
   send("1", JSON.stringify({ columns: grid.cols, rows: grid.rows }));
+  send("0", new Uint8Array([0x91 + grid.zoomIndex]));
 }
-window.addEventListener("resize", layout);
 
-// ---------------------------------------------------------------- wind and streams
-const streams = [];
-function wind(t) { return 0.55 + 0.45 * Math.sin(t * 0.6) * Math.sin(t * 0.23 + 1); }
+// ---------------------------------------------------------------- the world layer
+// Rebuilt when the game sends a frame (15 a second): painting, ground glyphs, solid things, light.
+const world = { canvas: document.createElement("canvas"), ink: null, inkCanvas: document.createElement("canvas"),
+  paint: document.createElement("canvas") };
+world.ctx = world.canvas.getContext("2d");
+world.inkCtx = world.inkCanvas.getContext("2d");
+world.paintCtx = world.paint.getContext("2d");
 
-// ---------------------------------------------------------------- drawing
-const css = (r, g, b, a = 1) => `rgba(${r | 0},${g | 0},${b | 0},${a})`;
-
-function draw(now) {
-  requestAnimationFrame(draw);
-  const t = now / 1000;
+function typesetWorld() {
   const { cols, rows, mat, rgb } = scene;
-  const W = grid.w, H = grid.h;
-  ctx.setTransform(grid.dpr, 0, 0, grid.dpr, 0, 0);
-  ctx.fillStyle = "#06090b";
-  ctx.fillRect(0, 0, W, H);
-  if (!cols) return;
-  // Cells on screen: the game's grid may lag a resize by a frame, so scale it to fit.
-  const cw = W / cols, ch = H / rows;
-
-  // 1. The painted ground.
-  if (paint.width !== cols || paint.height !== rows) { paint.width = cols; paint.height = rows; }
-  const img = pctx.createImageData(cols, rows);
-  for (let i = 0, p = 0; i < cols * rows; i++, p += 4) {
-    const c = rgb[i];
-    img.data[p] = c >> 16; img.data[p + 1] = (c >> 8) & 255; img.data[p + 2] = c & 255; img.data[p + 3] = 255;
+  const atlas = grid.atlas;
+  if (!cols || !atlas) return;
+  const iw = cols * atlas.gw, ih = rows * atlas.gh;
+  if (!world.ink || world.ink.width !== iw || world.ink.height !== ih) {
+    world.inkCanvas.width = iw; world.inkCanvas.height = ih;
+    world.ink = world.inkCtx.createImageData(iw, ih);
+    world.px = new Uint32Array(world.ink.data.buffer);
+    scene.dirty.fill(1);
   }
-  pctx.putImageData(img, 0, 0);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.filter = `blur(${(cw * 1.6).toFixed(1)}px) brightness(0.42) saturate(0.85)`;
-  ctx.drawImage(paint, 0, 0, W, H);
-  ctx.restore();
-  ctx.fillStyle = "rgba(8, 28, 30, 0.28)"; // the night's teal
-  ctx.fillRect(0, 0, W, H);
-
-  // 2. Flat ground: large glyphs on a lattice fixed to the world, so they don't swim.
-  const LX = 4, LY = 2; // lattice step, in cells (a cell is 1 x 2 of the game's pixels)
-  const big = Math.round(ch * 2.1);
-  ctx.font = `${big}px Menlo, "DejaVu Sans Mono", monospace`;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  const ox = ((scene.camx % LX) + LX) % LX, oy = ((Math.floor(scene.camy / 2) % LY) + LY) % LY;
-  for (let r = LY - oy; r < rows; r += LY) {
-    for (let c = LX - ox; c < cols; c += LX) {
-      const i = r * cols + c, m = mat[i], kind = m >> 2, face = m & 3;
-      if (m < 4 || face !== 1 || !FLAT.has(kind)) continue;
-      const wx = (c + scene.camx) / LX | 0, wy = (r + Math.floor(scene.camy / 2)) / LY | 0;
-      const h = hash(wx, wy);
-      let ch1;
-      if (kind === K.WATER) ch1 = WATER_FLOW[((wx - Math.floor(t * 3)) % WATER_FLOW.length + WATER_FLOW.length) % WATER_FLOW.length];
-      else { const set = SPARSE[kind]; ch1 = set[h % set.length]; }
-      if ((h >> 8) % 7 === 0 && kind !== K.WATER) continue; // gaps, so the ground breathes
-      const col = rgb[i], R = col >> 16, G = (col >> 8) & 255, B = col & 255;
-      const lum = (2 * R + 5 * G + B) / 8;
-      const k = 1.5 + (h % 5) * 0.08;
-      ctx.fillStyle = css(Math.min(255, R * k + 10), Math.min(255, G * k + 14), Math.min(255, B * k + 12), Math.min(1, 0.35 + lum / 160));
-      ctx.fillText(ch1, (c + 0.5) * cw, (r + 0.5) * ch);
-    }
-  }
-
-  // 3 and 4. Standing things and characters: one small glyph per cell.
-  ctx.font = `bold ${Math.round(ch * 1.05)}px Menlo, "DejaVu Sans Mono", monospace`;
-  const glows = [];
-  const w = wind(t);
+  const px = world.px;
+  let top = rows, bottom = -1;
   for (let r = 0; r < rows; r++) {
+    if (!scene.dirty[r]) continue;
+    scene.dirty[r] = 0;
+    top = Math.min(top, r); bottom = r;
     for (let c = 0; c < cols; c++) {
-      const i = r * cols + c, m = mat[i];
-      if (m === 0 || m === 255) continue;
-      const col = rgb[i];
-      let R = col >> 16, G = (col >> 8) & 255, B = col & 255;
-      const lum = (2 * R + 5 * G + B) / 8;
-      let x = (c + 0.5) * cw, y = (r + 0.5) * ch, set;
-      if (m === 1) { // a star
-        ctx.fillStyle = css(R, G, B, 0.9);
-        ctx.fillText(lum > 150 ? "+" : ".", x, y);
+      const i = r * cols + c, m = mat[i], col = rgb[i];
+      const R = col >> 16, G = (col >> 8) & 255, B = col & 255;
+      const kind = m >> 2, face = m & 3;
+      if (m === 0 || m === 255 || (m >= 4 && face === 1 && FLAT.has(kind))) {
+        setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0);
         continue;
       }
-      if (m === 2) {
-        set = DENSE.figure;
-        // The wind: cloth ripples, more toward the hem, gusting.
-        const up = r > 0 ? mat[i - cols] === 2 : false;
-        x += Math.sin(t * 3.1 + r * 0.42 + c * 0.07) * cw * 0.55 * w + Math.sin(t * 7.3 + r * 1.3) * cw * 0.12;
-        // The figure's edge catches the light.
-        const left = c > 0 ? mat[i - 1] === 2 : false;
-        if (!up || !left) { R = R + (255 - R) * 0.3; G = G + (255 - G) * 0.3; B = B + (255 - B) * 0.3; }
-        // Downwind edge: shed a stream of letters now and then.
-        if ((c + 1 >= cols || mat[i + 1] !== 2) && Math.random() < 0.03 * w && streams.length < 320) {
-          streams.push({ x: c + scene.camx, y: r * 2 + scene.camy, vx: 3 + Math.random() * 5, vy: -1 - Math.random() * 2,
-            life: 1, ch: set[(Math.random() * set.length) | 0], R, G, B });
-        }
-      } else {
-        const kind = m >> 2, face = m & 3;
-        if (face === 1 && FLAT.has(kind)) continue; // drawn by the lattice
-        set = DENSE[kind] || DENSE.side;
-        if (kind === K.ROOF && face !== 1) set = face === 2 ? "//\\/" : "\\\\/\\";
-        if (FLAT.has(kind) && face !== 1) set = DENSE.side;
-        if (kind === K.LANTERN || kind === K.FLOAT || kind === K.LIT) {
-          if ((r + c) % 2 === 0) glows.push([x, y, R, G, B]);
-        }
+      const lum = (2 * R + 5 * G + B) / 8;
+      const n = (hash(c + scene.camx, r + (scene.camy >> 1)) & 255) / 255;
+      if (m === 1 || m === 2) {
+        // Stars, the moon and glowing sprites: bright letters, no backing.
+        const set = m === 1 ? " .+*" : " .:oO@";
+        const g = set[Math.min(set.length - 1, Math.floor((lum / 255) * set.length * 1.1))];
+        setCell(px, iw, atlas, c, r, g, Math.min(255, R * 1.2), Math.min(255, G * 1.2), Math.min(255, B * 1.2), 0, 0, 0, 0);
+        continue;
       }
-      if (lum < 6) continue;
-      const g = set[Math.min(set.length - 1, (lum * set.length / 200) | 0)];
-      const k = m === 2 ? 1.12 : 1.6;
-      ctx.fillStyle = css(Math.min(255, R * k + 8), Math.min(255, G * k + 8), Math.min(255, B * k + 8));
-      ctx.fillText(g, x, y);
-      if (m === 2 && lum > 170 && R > B + 40 && (r + c) % 3 === 0) glows.push([x, y, R, G, B]);
+      // A bevel: brighter than the cell to the left and above means an edge that catches light.
+      const lumAt = (j) => { const q = rgb[j]; return (2 * (q >> 16) + 5 * ((q >> 8) & 255) + (q & 255)) / 8; };
+      const left = c > 0 && mat[i - 1] !== 0 ? lumAt(i - 1) : lum * 0.6;
+      const up = r > 0 && mat[i - cols] !== 0 ? lumAt(i - cols) : lum * 0.6;
+      // Contours: where the material changes, the top and left edges catch the light and the
+      // bottom and right ones fall into shadow, so shapes read as drawn.
+      const other = (j) => mat[j] !== m;
+      const lit = (c > 0 && other(i - 1)) || (r > 0 && other(i - cols));
+      const shadowed = (c + 1 < cols && other(i + 1)) || (r + 1 < rows && other(i + cols));
+      const bevel = Math.max(-0.22, Math.min(0.32, (lum - (left + up) / 2) / 80)) + (lit ? 0.3 : 0) - (shadowed ? 0.18 : 0);
+      let set = SOLID_GLYPHS[kind] || SOLID_GLYPHS.stone;
+      if (FLAT.has(kind)) set = SOLID_GLYPHS.side;
+      if (kind === K.ROOF && face !== 1) set = face === 2 ? ".,:;///#" : ".,:;\\\\\\#";
+      const v = lum / 255;
+      const gi = Math.min(set.length - 1, Math.max(0, Math.floor((Math.sqrt(v) * 0.8 + n * 0.5 - 0.15 + bevel * 0.7) * set.length)));
+      const f = 2.1 * (0.8 + n * 0.35 + bevel);
+      const q = (x) => Math.max(0, Math.min(255, Math.round((x * f + 14) / 8) * 8));
+      // The backing is the shape itself, dark, so glyphs sit on a painted form.
+      const dark = GLOWING.has(kind) ? 0.45 : 0.3;
+      setCell(px, iw, atlas, c, r, set[gi], q(R), q(G), q(B), R * dark | 0, G * dark | 0, B * dark | 0, 1);
+    }
+  }
+  if (bottom >= top) world.inkCtx.putImageData(world.ink, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
+  composeWorld();
+}
+
+function composeWorld() {
+  const { cols, rows, mat, rgb } = scene;
+  const g = world.ctx, dpr = grid.dpr, cw = grid.cw, ch = grid.ch;
+  const W = canvas.width, H = canvas.height;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#05090c";
+  g.fillRect(0, 0, W, H);
+  // The painting: every cell's color, blurred and dark, under the glyphs.
+  if (world.paint.width !== cols || world.paint.height !== rows) { world.paint.width = cols; world.paint.height = rows; }
+  const img = world.paintCtx.createImageData(cols, rows), d = img.data;
+  for (let i = 0, p = 0; i < cols * rows; i++, p += 4) {
+    const c = rgb[i];
+    d[p] = c >> 16; d[p + 1] = (c >> 8) & 255; d[p + 2] = c & 255; d[p + 3] = 255;
+  }
+  world.paintCtx.putImageData(img, 0, 0);
+  g.save();
+  g.imageSmoothingEnabled = true;
+  g.filter = `blur(${(cw * dpr * 1.4).toFixed(1)}px) brightness(0.5) saturate(0.9)`;
+  g.drawImage(world.paint, 0, 0, cols * cw * dpr, rows * ch * dpr);
+  g.restore();
+  g.fillStyle = "rgba(6, 26, 30, 0.25)";
+  g.fillRect(0, 0, W, H);
+
+  // Flat ground: large glyphs, about three cells wide, on a lattice fixed to the world.
+  const LX = 4, LY = 3;
+  const size = Math.round(ch * dpr * 2.1);
+  g.font = `bold ${size}px Menlo, Consolas, monospace`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  const camr = scene.camy >> 1;
+  const ox = ((scene.camx % LX) + LX) % LX, oy = ((camr % LY) + LY) % LY;
+  const tick = Math.floor(performance.now() / 260);
+  for (let r = (LY - oy) % LY; r < rows; r += LY) {
+    const wy = (r + camr) / LY | 0;
+    const shift = wy & 1 ? 1 : 0; // staggered rows, so the lattice doesn't read as a grid
+    for (let c = (LX - ox) % LX + shift; c < cols; c += LX) {
+      const i = r * cols + c, m = mat[i], kind = m >> 2;
+      if (m < 4 || (m & 3) !== 1 || !FLAT.has(kind)) continue;
+      const wx = (c + scene.camx) / LX | 0;
+      const h = hash(wx, wy);
+      const col = rgb[i], R = col >> 16, G = (col >> 8) & 255, B = col & 255;
+      const lum = (2 * R + 5 * G + B) / 8;
+      let glyph;
+      if (kind === K.WATER) {
+        glyph = WATER_FLOW[(((wx - tick) % WATER_FLOW.length) + WATER_FLOW.length) % WATER_FLOW.length];
+      } else {
+        const set = GROUND_GLYPHS[kind];
+        const n = (h & 255) / 255;
+        glyph = set[Math.min(set.length - 1, Math.max(0, Math.floor((Math.sqrt(lum / 255) * 0.8 + n * 0.45 - 0.05) * set.length)))];
+      }
+      if (glyph === " " || ((h >> 16) & 7) < 2) continue;
+      const f = 1.05 * (0.7 + ((h >> 8) & 255) / 255 * 0.6);
+      g.fillStyle = `rgb(${Math.min(255, R * f + 6) | 0},${Math.min(255, G * f + 8) | 0},${Math.min(255, B * f + 8) | 0})`;
+      g.fillText(glyph, (c + 0.5) * cw * dpr, (r + 0.5) * ch * dpr);
     }
   }
 
-  // Streams of letters, carried by the wind, in world coordinates so they stay put as we walk.
-  const dt = 1 / 60;
-  ctx.font = `${Math.round(ch * 0.95)}px Menlo, monospace`;
-  for (let s = streams.length - 1; s >= 0; s--) {
-    const p = streams[s];
-    p.x += p.vx * dt * (0.6 + w); p.y += p.vy * dt + Math.sin(t * 4 + s) * 0.05; p.life -= dt * 0.7;
-    if (p.life <= 0) { streams.splice(s, 1); continue; }
-    ctx.fillStyle = css(p.R, p.G, p.B, p.life * 0.9);
-    ctx.fillText(p.ch, (p.x - scene.camx + 0.5) * cw, ((p.y - scene.camy) / 2 + 0.5) * ch);
-  }
+  // Solid things.
+  g.drawImage(world.inkCanvas, 0, 0);
 
-  // 5. Light.
-  ctx.save();
-  ctx.globalCompositeOperation = "lighter";
-  const rad = cw * 7;
-  for (let g = 0; g < glows.length && g < 400; g++) {
-    const [x, y, R, G, B] = glows[g];
-    const grad = ctx.createRadialGradient(x, y, 0, x, y, rad);
-    grad.addColorStop(0, css(R, G * 0.8, B * 0.5, 0.07));
-    grad.addColorStop(1, css(R, G, B, 0));
-    ctx.fillStyle = grad;
-    ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  // Light: a soft bloom around lanterns and lit windows.
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  const rad = cw * dpr * 9;
+  let n = 0;
+  for (let r = 1; r < rows && n < 260; r += 3) {
+    for (let c = 1; c < cols && n < 260; c += 3) {
+      const i = r * cols + c, m = mat[i], kind = m >> 2;
+      if (!(m >= 4 && GLOWING.has(kind))) continue;
+      const col = rgb[i], R = col >> 16, G = (col >> 8) & 255, B = col & 255;
+      const x = (c + 0.5) * cw * dpr, y = (r + 0.5) * ch * dpr;
+      const grad = g.createRadialGradient(x, y, 0, x, y, rad);
+      grad.addColorStop(0, `rgba(${R},${G * 0.8 | 0},${B * 0.5 | 0},0.06)`);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = grad;
+      g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      n++;
+    }
   }
-  ctx.restore();
-  const v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.3, W / 2, H * 0.55, Math.max(W, H) * 0.75);
-  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.6)");
+  g.restore();
+}
+
+// ---------------------------------------------------------------- figures
+// A drawing is a mask of material letters. Each material has a palette from shadow to light
+// and letters from sparse to dense; the shading comes from the mask: rims catch the moon,
+// the inside of a shape is fuller, and the lantern warms what is near it.
+const PAL = {
+  h: [[12, 10, 26], [118, 108, 196], ".:;ijtfzZSHM"],
+  S: [[44, 8, 18], [255, 112, 112], ".:;irsxzZS2HNM"],
+  R: [[44, 8, 18], [255, 112, 112], ".:;irsxzZS2HNM@"],
+  p: [[96, 54, 66], [255, 218, 232], ".+x*o&%@"],
+  o: [[62, 40, 14], [255, 214, 120], ".:;xjZ8#@"],
+  c: [[40, 20, 10], [210, 124, 60], ".:+#"],
+  w: [[70, 72, 84], [255, 254, 248], ".:;+szSZ8HX"],
+  s: [[72, 50, 46], [255, 228, 206], ".:;+jxsSHN"],
+  e: [[8, 6, 14], [70, 48, 100], "@#"],
+  y: [[255, 230, 170], [255, 255, 240], "o*@"],
+  b: [[200, 110, 110], [255, 160, 160], "o"],
+  m: [[150, 60, 70], [210, 90, 100], "-"],
+  n: [[40, 28, 18], [196, 156, 104], "|/!"],
+  L: [[150, 70, 20], [255, 242, 196], ".:oO0@"],
+  x: [[22, 14, 10], [110, 70, 44], "=#"],
+  t: [[80, 80, 92], [252, 250, 242], ".:oO"],
+  g: [[30, 20, 12], [150, 108, 70], "=#"],
+  z: [[150, 30, 30], [235, 50, 50], "~"],
+  f: [[120, 40, 70], [255, 168, 206], "*o@"],
+  u: [[120, 80, 20], [255, 222, 124], ":!|"],
+  W: [[60, 66, 92], [255, 255, 255], ".:;+xzZ#@"],
+  T: [[30, 80, 210], [200, 244, 255], "*~^"],
+  r: [[170, 30, 40], [240, 60, 70], "~"],
+};
+const RIGID = new Set("sebmocwfutgnz");
+const LAMP = new Set("Lxy");
+const CLOTH = { S: 1.5, R: 1, p: 1, h: 1.2, W: 0.6, T: 1.4 };
+// Height in voxel widths of each drawing, and where its feet are (fraction of its width).
+const FIGURE_SIZE = { 1: [1.15, 0.45], 2: [1.15, 0.45], 3: [0.47, 0.55], 4: [0.47, 0.55] };
+
+function prepareSprite(id, w, h, letters) {
+  const kon = id >= 3;
+  const key = new Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    let k = String.fromCharCode(letters[i]);
+    if (kon && k === "w") k = "W";
+    key[i] = k === "." ? null : k;
+  }
+  // Light per point: depth inside the shape, a rim on the moon side, the lantern's warmth.
+  const shade = new Float32Array(w * h), warm = new Float32Array(w * h);
+  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? null : key[y * w + x];
+  let lx = -1, ly = -1, ln = 0;
+  for (let i = 0; i < w * h; i++) if (key[i] === "L") { lx += i % w; ly += (i / w) | 0; ln++; }
+  if (ln) { lx = (lx + 1) / ln; ly = (ly + 1) / ln; }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = key[y * w + x];
+    if (!k) continue;
+    let inside = 0;
+    for (let r = 1; r <= 4; r++) if (at(x - r, y) === k && at(x + r, y) === k && at(x, y - r) === k && at(x, y + r) === k) inside++;
+    const rim = (!at(x - 1, y) || !at(x - 1, y - 1) || !at(x, y - 1)) ? 0.32 : (at(x - 1, y) !== k || at(x, y - 1) !== k) ? 0.12 : 0;
+    const under = (!at(x + 1, y) || !at(x, y + 1)) ? -0.12 : 0;
+    const fold = Math.sin(x * 0.55 + y * 0.08) * 0.08;
+    let s = 0.4 + inside * 0.06 + rim + under + fold - (y / h) * 0.14;
+    if (ln) {
+      const d = Math.hypot(x - lx, (y - ly) * 0.9);
+      warm[y * w + x] = Math.max(0, 1 - d / 62);
+      s += warm[y * w + x] * 0.35;
+    }
+    if (k === "L" || k === "y") s = 0.75 + inside * 0.05;
+    shade[y * w + x] = Math.max(0, Math.min(1, s));
+  }
+  return { id, w, h, key, shade, warm, lamp: ln ? [lx, ly] : null, chain: chain(), sway: { a: 0, v: 0 }, last: null };
+}
+
+// The cloth: links hanging from the shoulders, each pulled toward the one above plus the wind,
+// and against the walk. After Cinder Vigil's keeper.
+function chain() { return Array.from({ length: 6 }, () => ({ x: 0, v: 0 })); }
+function advanceChain(links, dt, t, vx) {
+  const steps = Math.max(1, Math.ceil(dt / 0.012)), h = dt / steps;
+  for (let s = 0; s < steps; s++) {
+    for (let i = 0; i < links.length; i++) {
+      const c = links[i], parent = links[i - 1];
+      const phase = t * 2.6 - i * 0.55;
+      const gust = 0.55 + 0.5 * Math.sin(t * 0.83) * Math.sin(t * 0.31 + 1.3);
+      const target = (parent ? parent.x : 0) * 0.74 + (0.7 + 1.1 * Math.sin(phase) * gust) - Math.max(-4, Math.min(4, vx / 40)) * 2.4;
+      c.v += (60 * (target - c.x) - 9 * c.v) * h;
+      c.x += c.v * h;
+    }
+  }
+}
+
+function drawFigure(g, f, dt, t) {
+  const sp = sprites[f.id];
+  if (!sp) return;
+  const [heightVoxels, footX] = FIGURE_SIZE[f.id] || [1, 0.5];
+  const dpr = grid.dpr, cw = grid.cw, ch = grid.ch;
+  // Frame pixels are one cell wide and half a cell tall; a voxel is `tw` frame pixels wide.
+  const heightPx = heightVoxels * scene.tw * (ch / 2) * dpr;
+  const unit = heightPx / sp.h; // device pixels per drawing pixel
+  const atlas = grid.figAtlas;
+  const cols = Math.max(1, Math.round((sp.w * unit) / atlas.gw)), rows = Math.max(1, Math.round((sp.h * unit) / atlas.gh));
+  const ux = sp.w / cols, uy = sp.h / rows;
+  // Walking speed in frame pixels a second, from where the feet were.
+  const wx = f.x + scene.camx;
+  const vx = sp.last === null ? 0 : (wx - sp.last) / Math.max(dt, 1 / 120);
+  sp.last = wx;
+  const vel = (f.mirror ? -1 : 1) * Math.max(-200, Math.min(200, sp.vel = (sp.vel || 0) * 0.85 + vx * 0.15));
+  advanceChain(sp.chain, dt, t + f.id * 1.7, vel);
+  // The lantern swings like a pendulum, pushed by the walk and the gusts.
+  sp.sway.v += (-30 * sp.sway.a - 3 * sp.sway.v - vel * 0.02 + Math.sin(t * 1.9) * 0.6) * dt;
+  sp.sway.a += sp.sway.v * dt;
+
+  const iw = cols * atlas.gw, ih = rows * atlas.gh;
+  if (!sp.cache || sp.cache.width !== iw || sp.cache.height !== ih) {
+    sp.cache = document.createElement("canvas");
+    sp.cache.width = iw; sp.cache.height = ih;
+    sp.cacheCtx = sp.cache.getContext("2d");
+    sp.img = sp.cacheCtx.createImageData(iw, ih);
+    sp.px = new Uint32Array(sp.img.data.buffer);
+  }
+  const px = sp.px;
+  const shoulder = sp.h * (f.id >= 3 ? 0.3 : 0.32);
+  const links = sp.chain;
+  const clothShift = (y, k) => {
+    if (y < shoulder && k !== "h" && k !== "T") return 0;
+    const u = Math.max(0, (y - shoulder) / (sp.h - shoulder)) * (links.length - 1);
+    const i = Math.min(links.length - 2, Math.floor(u)), fr = u - i;
+    const base = links[i].x * (1 - fr) + links[i + 1].x * fr;
+    const ripple = Math.sin(t * 6.2 - y * 0.22) * 0.5 * (u / (links.length - 1));
+    return (base * (u / (links.length - 1)) + ripple) * (CLOTH[k] || 1);
+  };
+  for (let r = 0; r < rows; r++) {
+    const y = (r + 0.5) * uy, yi = Math.min(sp.h - 1, y | 0);
+    for (let c = 0; c < cols; c++) {
+      let x = (c + 0.5) * ux;
+      if (f.mirror) x = sp.w - x;
+      // Rigid parts first, where they are; then the lantern, swung; then cloth, blown.
+      let k = sp.key[yi * sp.w + Math.min(sp.w - 1, x | 0)];
+      let sx = x;
+      if (!k || !RIGID.has(k)) {
+        k = null;
+        if (sp.lamp && y > sp.lamp[1] - 16) {
+          const lsx = x - sp.sway.a * (y - (sp.lamp[1] - 16)) * (f.mirror ? -1 : 1);
+          const lk = sp.key[yi * sp.w + Math.max(0, Math.min(sp.w - 1, lsx | 0))];
+          if (lk && LAMP.has(lk)) { k = lk; sx = lsx; }
+        }
+        if (!k) {
+          for (const ck of ["S", "h", "R"]) {
+            const shift = clothShift(y, ck) * (f.mirror ? -1 : 1);
+            const xx = x + shift;
+            const kk = xx >= 0 && xx < sp.w ? sp.key[yi * sp.w + (xx | 0)] : null;
+            if (kk && !RIGID.has(kk) && !LAMP.has(kk) && (kk === ck || (ck === "R" && kk in PAL))) { k = kk; sx = xx; break; }
+          }
+        }
+      }
+      if (!k) { setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0); continue; }
+      const j = yi * sp.w + Math.max(0, Math.min(sp.w - 1, sx | 0));
+      const pal = PAL[k] || PAL.R;
+      const n = (hash(c * 7 + f.id, r * 13) & 255) / 255;
+      let s = Math.max(0, Math.min(1, sp.shade[j] + (n - 0.5) * 0.16));
+      const lo = pal[0], hi = pal[1], warm = sp.warm[j] * 0.5;
+      const cr = lo[0] + (hi[0] - lo[0]) * s, cg = lo[1] + (hi[1] - lo[1]) * s, cb = lo[2] + (hi[2] - lo[2]) * s;
+      const fr = Math.min(255, cr + warm * 70), fg = Math.min(255, cg + warm * 40), fb = Math.min(255, cb + warm * 5);
+      const letters = pal[2];
+      const glyph = letters[Math.min(letters.length - 1, Math.floor(Math.sqrt(s) * letters.length))];
+      const base = 0.22 + s * 0.12;
+      setCell(px, iw, atlas, c, r, glyph, fr | 0, fg | 0, fb | 0, cr * base | 0, cg * base | 0, cb * base | 0, 1);
+    }
+  }
+  sp.cacheCtx.putImageData(sp.img, 0, 0);
+  const X = f.x * cw * dpr, Y = f.y * (ch / 2) * dpr;
+  const left = X - (f.mirror ? 1 - footX : footX) * iw, top = Y - ih;
+  // A soft shadow on the ground, then the figure, then the lantern's glow.
+  g.save();
+  g.translate(X, Y); g.scale(iw * 0.42, ih * 0.05);
+  const sh = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+  sh.addColorStop(0, "rgba(1,2,6,0.7)"); sh.addColorStop(1, "rgba(1,2,6,0)");
+  g.fillStyle = sh; g.fillRect(-1, -1, 2, 2);
+  g.restore();
+  g.drawImage(sp.cache, left, top);
+  if (sp.lamp) {
+    const lx = left + (f.mirror ? sp.w - sp.lamp[0] : sp.lamp[0]) * (iw / sp.w), ly = top + sp.lamp[1] * (ih / sp.h);
+    const rad = iw * 0.9;
+    g.save();
+    g.globalCompositeOperation = "lighter";
+    const gl = g.createRadialGradient(lx, ly, 0, lx, ly, rad);
+    gl.addColorStop(0, "rgba(255,170,80,0.22)"); gl.addColorStop(0.4, "rgba(255,120,40,0.07)"); gl.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gl; g.fillRect(lx - rad, ly - rad, rad * 2, rad * 2);
+    g.restore();
+  }
+}
+
+// ---------------------------------------------------------------- the frame
+let lastT = 0;
+function draw(now) {
+  requestAnimationFrame(draw);
+  const t = now / 1000, dt = Math.min(0.05, lastT ? t - lastT : 1 / 60);
+  lastT = t;
+  if (scene.fresh) { scene.fresh = false; typesetWorld(); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(world.canvas, 0, 0);
+  for (const f of figures.slice().sort((a, b) => a.y - b.y)) drawFigure(ctx, f, dt, t);
+  const W = canvas.width, H = canvas.height;
+  const v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.32, W / 2, H * 0.55, Math.max(W, H) * 0.75);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.55)");
   ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
   if (lost) {
-    ctx.fillStyle = "#e8e2f2"; ctx.font = "16px Georgia, serif";
+    ctx.fillStyle = "#e8e2f2"; ctx.font = `${16 * grid.dpr}px Georgia, serif`; ctx.textAlign = "center";
     ctx.fillText("The lantern went out. Reload the page to play again.", W / 2, H / 2);
   }
 }
@@ -341,8 +637,13 @@ const DIRS = { KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4
 const held = new Set();
 function padByte() { let bits = 0; for (const code of held) bits |= DIRS[code] || 0; return 0x80 | bits; }
 function sendPad() { send("0", new Uint8Array([padByte()])); }
+function zoomBy(d) {
+  const z = Math.max(0, Math.min(ZOOM.length - 1, grid.zoom + d));
+  if (z !== grid.zoom) { grid.zoom = z; layout(); }
+}
 setInterval(() => { if (held.size) sendPad(); }, 50);
 window.addEventListener("blur", () => { held.clear(); sendPad(); });
+window.addEventListener("resize", layout);
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.code in DIRS) { if (!held.has(e.code)) { held.add(e.code); sendPad(); } e.preventDefault(); return; }
@@ -351,10 +652,8 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "Enter") send("0", "\r");
   else if (e.key === "e" || e.key === "E") send("0", "e");
   else if (e.key === "x" || e.key === "X") send("0", "x");
-  else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") send("0", "+");
-  else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") send("0", "-");
-  else if (e.key === "[") { sizeIndex = Math.min(SIZES.length - 1, sizeIndex + 1); layout(); }
-  else if (e.key === "]") { sizeIndex = Math.max(0, sizeIndex - 1); layout(); }
+  else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") zoomBy(1);
+  else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") zoomBy(-1);
   else return;
   e.preventDefault();
 });
@@ -363,9 +662,9 @@ let wheelAt = 0;
 window.addEventListener("wheel", (e) => {
   e.preventDefault();
   const now = performance.now();
-  if (now - wheelAt < 120) return;
+  if (now - wheelAt < 160) return;
   wheelAt = now;
-  send("0", e.deltaY < 0 ? "+" : "-");
+  zoomBy(e.deltaY < 0 ? 1 : -1);
 }, { passive: false });
 
 // ---------------------------------------------------------------- audio

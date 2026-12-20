@@ -70,6 +70,31 @@ pub struct Wisp {
     pub order: usize,
 }
 
+/// A figure for the canvas page: which drawing (`FIG_*`), facing left or not, and where its
+/// feet are, in frame pixels.
+#[derive(Copy, Clone)]
+pub struct Figure {
+    pub id: u8,
+    pub mirror: bool,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub const FIG_NONE: u8 = 0;
+pub const FIG_MIO_A: u8 = 1;
+pub const FIG_MIO_B: u8 = 2;
+pub const FIG_KON_A: u8 = 3;
+pub const FIG_KON_B: u8 = 4;
+/// Sends the figures' drawings to the canvas page.
+pub fn push_drawings(out: &mut Vec<u8>) {
+    crate::ascii::push_sprite(out, FIG_MIO_A, &crate::art::MIO_HI_A);
+    crate::ascii::push_sprite(out, FIG_MIO_B, &crate::art::MIO_HI_B);
+    crate::ascii::push_sprite(out, FIG_KON_A, &crate::art::KON_HI_A);
+    crate::ascii::push_sprite(out, FIG_KON_B, &crate::art::KON_HI_B);
+}
+
+const NO_FIGURE: Figure = Figure { id: FIG_NONE, mirror: false, x: 0, y: 0 };
+
 #[derive(Drop)]
 pub struct Game {
     pub phase: u8,
@@ -90,9 +115,13 @@ pub struct Game {
     cam: Camera,
     mio_left: bool,
     kon_left: bool,
-    zoom: usize,
+    pub zoom: usize,
     /// Text goes to the web page as captions instead of into the cells.
     pub web: bool,
+    /// The canvas page draws the figures itself, at high resolution: they are left out of
+    /// the frame and listed in `figures`.
+    pub canvas: bool,
+    pub figures: [Figure; 2],
     pub events: Vec<u8>,
 }
 
@@ -180,6 +209,8 @@ impl Game {
             kon_left: false,
             zoom: 5,
             web: false,
+            canvas: false,
+            figures: [NO_FIGURE, NO_FIGURE],
             events: Vec::new(),
         }
     }
@@ -455,19 +486,30 @@ impl Game {
             }
             j += 1;
         }
+        self.figures = [NO_FIGURE, NO_FIGURE];
         if self.phase != TITLE {
             let (kx, ky) = iso::project16(self.kon.x16, self.kon.y16, self.kon.z16, cam);
             let kd = iso::depth(self.kon.tx, self.kon.ty, self.kon.z16 / 16) + 6;
             
-            let kon_frame: &[&[u8]] = if !at_rest(&self.kon) && (self.time / 3) % 2 == 0 { &KON_B } else { &KON_A };
-            iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left, cam);
+            let kon_step = !at_rest(&self.kon) && (self.time / 3) % 2 == 0;
+            let kon_frame: &[&[u8]] = if kon_step { &KON_B } else { &KON_A };
+            if self.canvas {
+                self.figures[1] = Figure { id: if kon_step { FIG_KON_B } else { FIG_KON_A }, mirror: self.kon_left, x: kx, y: ky };
+            } else {
+                iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left, cam);
+            }
 
             let (mx, my) = iso::project16(self.mio.x16, self.mio.y16, self.mio.z16, cam);
             let md = iso::depth(self.mio.tx, self.mio.ty, self.mio.z16 / 16) + 6;
             let walking = !at_rest(&self.mio);
             let mio_frame: &[&[u8]] = if walking && (self.time / 3) % 2 == 0 { &MIO_B } else { &MIO_A };
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
-            iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
+            if self.canvas {
+                let step = walking && (self.time / 3) % 2 == 0;
+                self.figures[0] = Figure { id: if step { FIG_MIO_B } else { FIG_MIO_A }, mirror: self.mio_left, x: mx, y: my - iso::scaled(bob, cam) };
+            } else {
+                iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
+            }
             let lx = if self.mio_left { mx - iso::scaled(8, cam) } else { mx + iso::scaled(7, cam) };
             iso::glow(f, lx, my - iso::scaled(8, cam), iso::scaled(10, cam), color::rgb(255, 200, 110), 130);
         }

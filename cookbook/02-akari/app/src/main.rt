@@ -44,6 +44,8 @@ struct Pad {
     quiet: u32,
     /// The canvas page is connected.
     canvas: bool,
+    /// The zoom the canvas page asked for, or 255.
+    zoom: u8,
 }
 
 /// Screen directions to world steps: right is (+1, -1), down is (+1, +1).
@@ -82,6 +84,12 @@ fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
         // The canvas page announces itself: from then on, frames go out as cells, not text.
         if b == 0x90 {
             pad.canvas = true;
+            i += 1;
+            continue;
+        }
+        // The canvas page picks the voxel size: 0x91 + an index into `iso::ZOOMS`.
+        if b >= 0x91 && b < 0x98 {
+            pad.zoom = b - 0x91;
             i += 1;
             continue;
         }
@@ -285,7 +293,7 @@ fn main() {
     let mut out: Vec<u8> = Vec::new();
     push_cue(&mut out, b"music=title");
     let mut quit = false;
-    let mut pad = Pad { bits: 0, known: false, quiet: 0, canvas: false };
+    let mut pad = Pad { bits: 0, known: false, quiet: 0, canvas: false, zoom: 255 };
     let mut canvas = false;
     let mut caption: Vec<u8> = Vec::new();
     while !quit {
@@ -307,13 +315,27 @@ fn main() {
         }
         if pad.canvas && !canvas {
             canvas = true;
+            g.canvas = true;
             screen.invalidate();
+            game::push_drawings(&mut out);
+        }
+        if pad.zoom < 7 {
+            g.zoom = pad.zoom as usize;
+            pad.zoom = 255;
         }
         g.step(input);
         g.render(&mut frame, &mut screen);
         if canvas {
             let cam = g.camera();
             screen.encode_canvas(&mut out, cam.x, cam.y, cam.tw);
+            out.push(0xF4);
+            out.push(2);
+            let mut k = 0;
+            while k < 2 {
+                let fig = g.figures[k];
+                ascii::push_figure(&mut out, fig.id, fig.mirror, fig.x, fig.y);
+                k += 1;
+            }
         } else {
             screen.encode(&mut out);
         }

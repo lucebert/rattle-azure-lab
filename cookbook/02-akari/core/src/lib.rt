@@ -11,4 +11,5 @@ pub mod iso;
 pub mod light;
 pub mod ascii;
 pub mod scenes;
+pub mod art;
 pub mod game;

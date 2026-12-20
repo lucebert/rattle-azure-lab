@@ -391,6 +391,44 @@ fn sqrt_bit(r: u32, bit: u32, n: u32) -> u32
     if t * t <= n { t } else { r }
 }
 
+/// Sends a figure's drawing to the canvas page, once: `F3 id:u8 w:u16 h:u16` then `w * h`
+/// material letters, row by row, `.` where it is empty.
+pub fn push_sprite(out: &mut Vec<u8>, id: u8, rows: &[&[u8]]) {
+    let h = crate::num::at_most_us(rows.len(), 1000);
+    let mut w: usize = 0;
+    let mut r = 0;
+    while r < h && r < rows.len() {
+        if rows[r].len() > w {
+            w = rows[r].len();
+        }
+        r += 1;
+    }
+    let w = crate::num::at_most_us(w, 1000);
+    out.push(0xF3);
+    out.push(id);
+    push_u16(out, w as u32);
+    push_u16(out, h as u32);
+    let mut r = 0;
+    while r < h && r < rows.len() {
+        let row = rows[r];
+        let mut c = 0;
+        while c < w {
+            out.push(if c < row.len() { row[c] } else { b'.' });
+            c += 1;
+        }
+        r += 1;
+    }
+}
+
+/// Where the figures are this frame: `F4 n:u8` then for each `id:u8 mirror:u8 x:u32 y:u32`,
+/// biased by `num::COORD` like the camera.
+pub fn push_figure(out: &mut Vec<u8>, id: u8, mirror: bool, x: i32, y: i32) {
+    out.push(id);
+    out.push(if mirror { 1 } else { 0 });
+    push_u32(out, (crate::num::coord(x) + crate::num::COORD) as u32);
+    push_u32(out, (crate::num::coord(y) + crate::num::COORD) as u32);
+}
+
 /// A color in 16 bits: 5 of red, 6 of green, 5 of blue.
 pub fn rgb565(c: Rgb) -> u32
     ensures { result < 65536 }
