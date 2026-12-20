@@ -12,8 +12,6 @@ pub const TW: i32 = 12;
 pub const TH: i32 = 6;
 /// The box around a voxel is `TW` wide and `BOX_H` tall: the top diamond, then the two sides.
 pub const BOX_H: i32 = 2 * TH;
-/// Sprites are drawn with each of their pixels as a `SPRITE_SCALE` square.
-pub const SPRITE_SCALE: i32 = 2;
 
 #[derive(Copy, Clone)]
 pub struct Camera {
@@ -267,9 +265,9 @@ fn sprite_cell(rows: &[&[u8]], r: i32, c: i32) -> bool {
 
 /// Draws a sprite given as rows of letters, each letter a color from `colors` (`.` is clear),
 /// with a dark outline so it stands out from the ground. `(sx, sy)` is the bottom center.
-pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], sx: i32, sy: i32, d: u16, k: u32) {
+/// `mirror` flips it left to right.
+pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], sx: i32, sy: i32, d: u16, k: u32, mirror: bool) {
     let n = rows.len() as i32;
-    let sc = SPRITE_SCALE;
     let mut wmax = 0;
     let mut q = 0;
     while q < rows.len() {
@@ -278,57 +276,30 @@ pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], s
         }
         q += 1;
     }
-    let left = sx - wmax * sc / 2;
-    let top = sy - n * sc + 1;
-    let ink = color::scale(color::rgb(14, 10, 20), k);
-    // The outline: clear cells next to a filled one, drawn one pixel wide.
+    let left = sx - wmax / 2;
+    let top = sy - n + 1;
+    let ink = color::scale(color::rgb(12, 8, 18), k);
     let mut r = -1;
     while r <= n {
         let mut c = -1;
         while c <= wmax {
-            if !sprite_cell(rows, r, c) {
-                let near = sprite_cell(rows, r - 1, c) || sprite_cell(rows, r + 1, c) || sprite_cell(rows, r, c - 1) || sprite_cell(rows, r, c + 1);
-                if near {
-                    let mut a = 0;
-                    while a < sc * sc {
-                        let px = left + c * sc + a % sc;
-                        let py = top + r * sc + a / sc;
-                        // Only the pixels that touch the sprite, so the line stays thin.
-                        let touch_x = (c >= 0 && sprite_cell(rows, r, c - 1) && a % sc == 0) || (sprite_cell(rows, r, c + 1) && a % sc == sc - 1);
-                        let touch_y = (sprite_cell(rows, r - 1, c) && a / sc == 0) || (sprite_cell(rows, r + 1, c) && a / sc == sc - 1);
-                        if touch_x || touch_y {
-                            f.put(px, py, d, ink);
-                        }
-                        a += 1;
+            let x = left + if mirror { wmax - 1 - c } else { c };
+            let y = top + r;
+            if sprite_cell(rows, r, c) {
+                let ch = rows[r as usize][c as usize];
+                let mut j = 0;
+                while j < keys.len() && j < colors.len() {
+                    if keys[j] == ch {
+                        f.put(x, y, d, color::scale(colors[j], k));
                     }
+                    j += 1;
                 }
+            } else if sprite_cell(rows, r - 1, c) || sprite_cell(rows, r + 1, c) || sprite_cell(rows, r, c - 1) || sprite_cell(rows, r, c + 1) {
+                f.put(x, y, d, ink);
             }
             c += 1;
         }
         r += 1;
-    }
-    let mut r2 = 0;
-    while r2 < rows.len() {
-        let row = rows[r2];
-        let mut c2 = 0;
-        while c2 < row.len() {
-            let ch = row[c2];
-            if ch != b'.' {
-                let mut j = 0;
-                while j < keys.len() && j < colors.len() {
-                    if keys[j] == ch {
-                        let mut a = 0;
-                        while a < sc * sc {
-                            f.put(left + c2 as i32 * sc + a % sc, top + r2 as i32 * sc + a / sc, d, color::scale(colors[j], k));
-                            a += 1;
-                        }
-                    }
-                    j += 1;
-                }
-            }
-            c2 += 1;
-        }
-        r2 += 1;
     }
 }
 

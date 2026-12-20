@@ -37,9 +37,12 @@ pub struct Input {
     pub dy: i32,
     pub bell: bool,
     pub start: bool,
+    /// The direction comes from keys known to be held (the web page), not from key repeats:
+    /// stop as soon as it is released.
+    pub steady: bool,
 }
 
-pub const NO_INPUT: Input = Input { dx: 0, dy: 0, bell: false, start: false };
+pub const NO_INPUT: Input = Input { dx: 0, dy: 0, bell: false, start: false, steady: false };
 
 #[derive(Copy, Clone)]
 pub struct Actor {
@@ -82,6 +85,8 @@ pub struct Game {
     freed: usize,
     floats: Vec<(i32, i32)>,
     cam: Camera,
+    mio_left: bool,
+    kon_left: bool,
     pub events: Vec<u8>,
 }
 
@@ -136,7 +141,8 @@ impl Game {
         let mut trail = Vec::new();
         let mut k = 0;
         while k < TRAIL {
-            trail.push((sx, sy));
+            // Kon starts beside Mio and waits there until she walks.
+            trail.push(if k == 0 { (sx, sy) } else { (sx + 1, sy + 1) });
             k += 1;
         }
         let mut floats = Vec::new();
@@ -162,6 +168,8 @@ impl Game {
             freed: 0,
             floats,
             cam: Camera { x: 0, y: 0 },
+            mio_left: false,
+            kon_left: false,
             events: Vec::new(),
         }
     }
@@ -196,7 +204,7 @@ impl Game {
         if input.dx != 0 || input.dy != 0 {
             self.held = (input.dx, input.dy);
             self.held_for = 5;
-        } else if self.held_for > 0 {
+        } else if self.held_for > 0 && !input.steady {
             self.held_for -= 1;
         } else {
             self.held = (0, 0);
@@ -206,6 +214,13 @@ impl Game {
         if at_rest(&self.mio) && (self.held.0 != 0 || self.held.1 != 0) {
             let nx = self.mio.tx + self.held.0;
             let ny = self.mio.ty + self.held.1;
+            // On screen, x grows to the right and down, y to the left and down.
+            let across = self.held.0 - self.held.1;
+            if across < 0 {
+                self.mio_left = true;
+            } else if across > 0 {
+                self.mio_left = false;
+            }
             if can_step(&self.scene.world, self.mio.tx, self.mio.ty, nx, ny) {
                 self.mio.tx = nx;
                 self.mio.ty = ny;
@@ -229,6 +244,12 @@ impl Game {
         // Kon walks two steps behind.
         if self.trail.len() > 2 {
             let (kx, ky) = self.trail[2];
+            let across = (kx - self.kon.tx) - (ky - self.kon.ty);
+            if across < 0 {
+                self.kon_left = true;
+            } else if across > 0 {
+                self.kon_left = false;
+            }
             self.kon.tx = kx;
             self.kon.ty = ky;
         }
@@ -372,7 +393,7 @@ impl Game {
             let (lx, ly) = self.floats[i];
             let (sx, sy) = iso::project16(lx, ly * 16 + 8, 2 * 16, cam);
             let d = iso::depth(lx / 16, ly, 2) + 2;
-            iso::draw_sprite(f, &FLOAT_SPRITE, b"pf", &[color::rgb(255, 200, 120), color::rgb(140, 60, 30)], sx, sy, d, 255);
+            iso::draw_sprite(f, &FLOAT_SPRITE, b"cpLlw", &[color::rgb(80, 40, 30), color::rgb(230, 120, 50), color::rgb(255, 214, 140), color::rgb(255, 160, 70), color::rgb(150, 110, 70)], sx, sy, d, 255, false);
             iso::glow(f, sx, sy - 6, 16, color::rgb(255, 150, 60), 120);
             i += 1;
         }
@@ -407,7 +428,7 @@ impl Game {
                 let d = iso::depth(wsp.a.tx, wsp.a.ty, wsp.a.z16 / 16 + 1) + 3;
                 let fade = if wsp.state == RISE { 255 - (wsp.rise as u32 * 255 / (16 * 12 + 1)) } else { 255 };
                 iso::glow(f, sx, sy - 6, 18, color::rgb(80, 160, 255), 150 * fade / 255);
-                iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade);
+                iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade, false);
             }
             j += 1;
         }
@@ -415,12 +436,17 @@ impl Game {
             let (kx, ky) = iso::project16(self.kon.x16, self.kon.y16, self.kon.z16, cam);
             let kd = iso::depth(self.kon.tx, self.kon.ty, self.kon.z16 / 16) + 6;
             
-            iso::draw_sprite(f, &KON_SPRITE, b"wet", &[color::rgb(236, 242, 255), color::rgb(230, 60, 60), color::rgb(255, 255, 255)], kx, ky, kd, 255);
+            let kon_frame: &[&[u8]] = if !at_rest(&self.kon) && (self.time / 3) % 2 == 0 { &KON_B } else { &KON_A };
+            iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left);
 
             let (mx, my) = iso::project16(self.mio.x16, self.mio.y16, self.mio.z16, cam);
             let md = iso::depth(self.mio.tx, self.mio.ty, self.mio.z16 / 16) + 6;
-            iso::draw_sprite(f, &MIO_SPRITE, b"hsrwokL", &MIO_COLORS, mx, my, md, 255);
-            iso::glow(f, mx + 6, my - 8, 12, color::rgb(255, 190, 100), 120);
+            let walking = !at_rest(&self.mio);
+            let mio_frame: &[&[u8]] = if walking && (self.time / 3) % 2 == 0 { &MIO_B } else { &MIO_A };
+            let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
+            iso::draw_sprite(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - bob, md, 255, self.mio_left);
+            let lx = if self.mio_left { mx - 8 } else { mx + 7 };
+            iso::glow(f, lx, my - 8, 10, color::rgb(255, 200, 110), 130);
         }
 
         s.from_frame(f);
@@ -520,56 +546,158 @@ fn big_title(s: &mut Screen, top: usize) {
     }
 }
 
-const MIO_SPRITE: [&[u8]; 14] = [
-    b"..hhhh..",
-    b".hhhhhh.",
-    b".hhsshh.",
-    b".hssssh.",
-    b"..ssss..",
-    b".rrrrr.k",
-    b"rrwrrrsk",
-    b"rroooo.k",
-    b"rrrrwr.L",
-    b".rrrrrLL",
-    b".rwrrrLL",
-    b".rrrrr.L",
-    b".rrrwr..",
-    b"..s..s..",
+// Mio, facing right, the lantern in her right hand. Two frames: standing and mid-step.
+const MIO_A: [&[u8]; 30] = [
+    b"....hhhhhh..........",
+    b"..hhhhhhhhhh........",
+    b".fhhHHhhhhhhh.......",
+    b"ffhHhhhhhhhhhh......",
+    b".fhhhhhhhhhhhh......",
+    b".hhhhshhhshhhh......",
+    b".hhhsssssssssh......",
+    b".hhsseesssees.......",
+    b".hhsseesssees.......",
+    b".hhhbsssssssb.......",
+    b"..hh.ssSSSss........",
+    b"...h..ssss..........",
+    b"....wRRwwRRw........",
+    b"...RRRwwwwRRR.......",
+    b"..RRRRRwwRRRRR......",
+    b"..RRgggRRRRRRssttt..",
+    b".RRRgwgRRRRRRss..t..",
+    b".OoooooooooooR...t..",
+    b"OOoooooooooooR..ccc.",
+    b"OOoooooooooooR.LlLlL",
+    b".ORRRRRRRRRRRR.LLLLL",
+    b"..RRRRRwgRRRRR.LlLlL",
+    b"..RRRRRgggRRRR.LLLLL",
+    b"..RrRRRRgRRRRR.LlLlL",
+    b"..RRrRRRRRRrRR..ccc.",
+    b"..RRRRRRRRRRRR...l..",
+    b"...RRRRRRRRRR.......",
+    b"....ss....ss........",
+    b"...GGzG..GGzG.......",
+    b"...GGGG..GGGG.......",
 ];
 
-const MIO_COLORS: [Rgb; 7] = [
-    Rgb { r: 26, g: 22, b: 34 },
-    Rgb { r: 246, g: 206, b: 176 },
-    Rgb { r: 214, g: 48, b: 62 },
-    Rgb { r: 252, g: 236, b: 226 },
-    Rgb { r: 246, g: 176, b: 60 },
-    Rgb { r: 70, g: 46, b: 30 },
-    Rgb { r: 255, g: 214, b: 130 },
+const MIO_B: [&[u8]; 30] = [
+    b"....hhhhhh..........",
+    b"..hhhhhhhhhh........",
+    b".fhhHHhhhhhhh.......",
+    b"ffhHhhhhhhhhhh......",
+    b".fhhhhhhhhhhhh......",
+    b".hhhhshhhshhhh......",
+    b".hhhsssssssssh......",
+    b".hhsseesssees.......",
+    b".hhsseesssees.......",
+    b".hhhbsssssssb.......",
+    b"..hh.ssSSSss........",
+    b"...h..ssss..........",
+    b"....wRRwwRRw........",
+    b"...RRRwwwwRRR.......",
+    b"..RRRRRwwRRRRR......",
+    b"..RRgggRRRRRRssttt..",
+    b".RRRgwgRRRRRRss..t..",
+    b".OoooooooooooR...t..",
+    b"OOoooooooooooR...t..",
+    b"OOoooooooooooR..ccc.",
+    b".ORRRRRRRRRRRR.LlLlL",
+    b"..RRRRRwgRRRRR.LLLLL",
+    b"..RRRRRgggRRRR.LlLlL",
+    b"..RrRRRRgRRRRR.LLLLL",
+    b"..RRrRRRRRRrRR.LlLlL",
+    b"..RRRRRRRRRRRR..ccc.",
+    b"...RRRRRRRRRR....l..",
+    b".....ss..ss.........",
+    b"....GGzGGGzG........",
+    b"....GGGGGGGG........",
 ];
 
-const KON_SPRITE: [&[u8]; 8] = [
-    b"w...w...",
-    b"ww.ww...",
-    b"wwwww...",
-    b"wewew...",
-    b".www...t",
-    b".wwwwwtt",
-    b".wwwwwt.",
-    b".w..w...",
+const MIO_KEYS: &[u8] = b"hHfseSbwRrgoOtcLlGz";
+const MIO_COLORS: [Rgb; 19] = [
+    Rgb { r: 74, g: 70, b: 150 },   // h hair, midnight blue
+    Rgb { r: 160, g: 170, b: 255 }, // H hair shine
+    Rgb { r: 255, g: 110, b: 150 }, // f kanzashi flower
+    Rgb { r: 252, g: 218, b: 190 }, // s skin
+    Rgb { r: 40, g: 24, b: 40 },    // e eyes
+    Rgb { r: 226, g: 170, b: 150 }, // S skin shade
+    Rgb { r: 246, g: 140, b: 150 }, // b blush
+    Rgb { r: 250, g: 244, b: 236 }, // w white collar, fins
+    Rgb { r: 206, g: 40, b: 64 },   // R yukata red
+    Rgb { r: 140, g: 22, b: 48 },   // r yukata fold
+    Rgb { r: 255, g: 156, b: 48 },  // g goldfish
+    Rgb { r: 255, g: 204, b: 80 },  // o obi
+    Rgb { r: 220, g: 150, b: 40 },  // O obi bow
+    Rgb { r: 110, g: 74, b: 44 },   // t lantern stick
+    Rgb { r: 70, g: 34, b: 26 },    // c lantern caps
+    Rgb { r: 255, g: 228, b: 150 }, // L lantern paper
+    Rgb { r: 255, g: 150, b: 60 },  // l lantern ribs
+    Rgb { r: 150, g: 104, b: 62 },  // G geta
+    Rgb { r: 220, g: 40, b: 50 },   // z geta strap
 ];
 
-const WISP_SPRITE: [&[u8]; 6] = [
-    b"..b..",
-    b".bcb.",
-    b"bcwcb",
-    b"bcwcb",
-    b".bcb.",
-    b"..b..",
+// Kon, the white fox spirit, facing right, his tail a cold flame.
+const KON_A: [&[u8]; 13] = [
+    b".w.....w..........",
+    b".ww...ww..........",
+    b".wpw.wpw..........",
+    b".wwwwwww.......TT.",
+    b"wwrewwerww....TttT",
+    b".wwwwwwww....Tttt.",
+    b"..wwnwww....ttwtt.",
+    b"...wwwW....ttwwt..",
+    b"...wwwwwwwwwwwt...",
+    b"..wwwwwwwwwwwwt...",
+    b"..WwwwwwwwwwwW....",
+    b"..Ww.Ww...Ww.Ww...",
+    b"..W..W.....W..W...",
 ];
 
-const FLOAT_SPRITE: [&[u8]; 4] = [
-    b".pp.",
-    b"pppp",
-    b"pppp",
-    b"ffff",
+const KON_B: [&[u8]; 13] = [
+    b".w.....w..........",
+    b".ww...ww..........",
+    b".wpw.wpw.......TT.",
+    b".wwwwwww......TttT",
+    b"wwrewwerww....Tttt",
+    b".wwwwwwww....tttt.",
+    b"..wwnwww....ttwtt.",
+    b"...wwwW....ttwwt..",
+    b"...wwwwwwwwwwwt...",
+    b"..wwwwwwwwwwwwt...",
+    b"..WwwwwwwwwwwW....",
+    b"...wW.Ww.Ww.wW....",
+    b"...W..W...W..W....",
+];
+
+const KON_KEYS: &[u8] = b"wWpenrtT";
+const KON_COLORS: [Rgb; 8] = [
+    Rgb { r: 244, g: 246, b: 255 },
+    Rgb { r: 176, g: 186, b: 222 },
+    Rgb { r: 250, g: 168, b: 190 },
+    Rgb { r: 30, g: 20, b: 44 },
+    Rgb { r: 50, g: 36, b: 50 },
+    Rgb { r: 230, g: 54, b: 60 },
+    Rgb { r: 255, g: 255, b: 255 },
+    Rgb { r: 150, g: 200, b: 255 },
+];
+
+const WISP_SPRITE: [&[u8]; 10] = [
+    b"...b...",
+    b"..bcb..",
+    b"..bcb..",
+    b".bcwcb.",
+    b"bcwwwcb",
+    b"bcwwwcb",
+    b"bcwwwcb",
+    b".bcwcb.",
+    b"..bbb..",
+    b"...b...",
+];
+
+const FLOAT_SPRITE: [&[u8]; 5] = [
+    b".cccc.",
+    b"pLLLLp",
+    b"pLlLLp",
+    b"pLLLLp",
+    b"wwwwww",
 ];

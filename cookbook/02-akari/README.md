@@ -21,6 +21,7 @@ come next.
 | `core/` | `akari_core`: colors, voxel world, framebuffer, isometric renderer, lights, ASCII encoder, scenes, game rules. No IO. |
 | `app/` | The shell: keys, game loop, terminal output, sound cues (OSC 7701). |
 | `play.sh` | Puts the terminal in raw, non-blocking mode and runs the game. |
+| `web/index.html` | The browser page served by ttyd (`--index`): xterm.js, held-key tracking for 8 directions, and the generative Web Audio score and sound effects. Not verified. |
 
 ## Build and play
 
@@ -32,8 +33,18 @@ bazel build //app:akari_unproved
 ./play.sh
 ```
 
-Keys: WASD or ZQSD (or arrows) move Mio up, left, down and right on the screen, Space rings
-the bell, X quits.
+Keys: WASD or ZQSD (or arrows) move Mio up, left, down and right on the screen; in the browser,
+two held keys walk diagonally. Space rings the bell, X quits.
+
+In a browser, with sound: serve it with ttyd and this repository's page.
+
+```bash
+ttyd --port 7681 --writable --index web/index.html ./play.sh
+```
+
+A terminal repeats only the last key pressed, so it can't report two held keys. The page
+tracks them itself and sends one byte, `0x80 | up 1 | down 2 | left 4 | right 8`, when they
+change and every 50 ms while any is held; the game stops Mio as soon as they are released.
 
 With `AKARI_SHOT=40 SHOT_W=480 SHOT_H=300`, the binary plays 40 scripted frames and writes the
 last framebuffer to standard output as a PPM picture, to look at the scene before it becomes

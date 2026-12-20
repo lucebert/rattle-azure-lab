@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AKARI 灯り</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #05050c; overflow: hidden; }
+  #term { position: absolute; inset: 0; }
+  #veil {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px; background: radial-gradient(#141030, #05050c 70%);
+    color: #ffd08a; font: 16px/1.5 "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif;
+    cursor: pointer; z-index: 2; text-align: center;
+  }
+  #veil h1 { margin: 0; font-size: 64px; letter-spacing: 0.3em; font-weight: 400; color: #ffcf7a;
+    text-shadow: 0 0 24px #ff8a3a, 0 0 60px #ff5a2a; }
+  #veil .sub { color: #e8e2f2; opacity: 0.85; }
+  #veil .keys { color: #9a94b8; font: 13px/1.6 ui-monospace, Menlo, monospace; }
+  #veil .go { margin-top: 10px; padding: 10px 26px; border: 1px solid #ffcf7a66; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="term"></div>
+<div id="veil">
+  <h1>灯り</h1>
+  <div class="sub">AKARI — a lantern for the way home</div>
+  <div class="keys">WASD / ZQSD / arrows: walk (hold two for diagonals) · SPACE: bell · X: quit<br>
+    sound on — headphones recommended</div>
+  <div class="go">click to begin</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script>
+"use strict";
+// ---------------------------------------------------------------- terminal and ttyd protocol
+// ttyd 1.7: the socket speaks "tty". The client opens with a JSON hello, then sends
+// '0' + input and '1' + JSON size; the server sends '0' + output.
+const term = new Terminal({
+  fontFamily: 'Menlo, "DejaVu Sans Mono", "Courier New", monospace',
+  fontSize: 9, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
+  disableStdin: false, allowProposedApi: true,
+  theme: { background: "#05050c", foreground: "#d8d4e8", cursor: "#05050c" },
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(document.getElementById("term"));
+fit.fit();
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+let ws = null;
+
+function send(kind, payload) {
+  if (!ws || ws.readyState !== 1) return;
+  const body = typeof payload === "string" ? enc.encode(payload) : payload;
+  const msg = new Uint8Array(body.length + 1);
+  msg[0] = kind.charCodeAt(0);
+  msg.set(body, 1);
+  ws.send(msg);
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(proto + "//" + location.host + location.pathname.replace(/\/?$/, "/") + "ws", ["tty"]);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    ws.send(enc.encode(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows })));
+  };
+  ws.onmessage = (e) => {
+    const data = new Uint8Array(e.data);
+    if (data[0] === 48) term.write(data.subarray(1));
+  };
+  ws.onclose = () => { term.write("\r\n\x1b[0m\x1b[?25h  The lantern went out. Reload the page to play again.\r\n"); };
+}
+
+term.onData((d) => send("0", d));
+term.onBinary((d) => send("0", Uint8Array.from(d, (c) => c.charCodeAt(0))));
+window.addEventListener("resize", () => {
+  fit.fit();
+  send("1", JSON.stringify({ columns: term.cols, rows: term.rows }));
+});
+
+// ---------------------------------------------------------------- held keys: 8 directions
+// A terminal repeats only the last key pressed, so two held keys can't make a diagonal.
+// The page tracks what is held and sends one byte, 0x80 | up 1 | down 2 | left 4 | right 8.
+const held = new Set();
+const DIRS = {
+  KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
+};
+function padByte() {
+  let bits = 0;
+  for (const code of held) bits |= DIRS[code] || 0;
+  return 0x80 | bits;
+}
+function sendPad() { send("0", new Uint8Array([padByte()])); }
+// e.code names the physical key, so ZQSD on AZERTY is the same as WASD on QWERTY.
+term.attachCustomKeyEventHandler((e) => {
+  if (!(e.code in DIRS) || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.type === "keydown") { if (!held.has(e.code)) { held.add(e.code); sendPad(); } }
+  else if (e.type === "keyup") { held.delete(e.code); sendPad(); }
+  e.preventDefault();
+  return false;
+});
+window.addEventListener("blur", () => { held.clear(); sendPad(); });
+setInterval(() => { if (held.size) sendPad(); }, 50);
+
+// ---------------------------------------------------------------- audio
+// Everything is synthesized: a koto (plucked string), a shakuhachi (breathy flute), bells,
+// footsteps, a drone, all on the in scale (miyako-bushi). Cues arrive as OSC 7701.
+let ac = null, master = null, verb = null, music = null;
+
+function impulse(seconds, decay) {
+  const len = ac.sampleRate * seconds, buf = ac.createBuffer(2, len, ac.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+  }
+  return buf;
+}
+
+function noiseBuffer(seconds) {
+  const b = ac.createBuffer(1, Math.floor(ac.sampleRate * seconds), ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+
+function startAudio() {
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+  verb = ac.createConvolver(); verb.buffer = impulse(3.5, 2.6);
+  const wet = ac.createGain(); wet.gain.value = 0.45; verb.connect(wet); wet.connect(master);
+}
+
+function out(node, dry = 1, wet = 0.6) {
+  const g = ac.createGain(); g.gain.value = dry; node.connect(g); g.connect(master);
+  const w = ac.createGain(); w.gain.value = wet; node.connect(w); w.connect(verb);
+}
+
+const hz = (midi) => 440 * Math.pow(2, (midi - 69) / 12);
+
+// Koto: a short burst of noise through a tuned feedback delay (Karplus-Strong).
+function koto(midi, when, vel = 0.5) {
+  const t = when || ac.currentTime;
+  const f = hz(midi);
+  const burst = ac.createBuffer(1, Math.floor(ac.sampleRate / f), ac.sampleRate);
+  const d = burst.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = ac.createBufferSource(); src.buffer = burst;
+  const delay = ac.createDelay(); delay.delayTime.value = 1 / f;
+  const fb = ac.createGain(); fb.gain.value = 0.985;
+  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2600;
+  const env = ac.createGain();
+  env.gain.setValueAtTime(vel, t); env.gain.exponentialRampToValueAtTime(0.001, t + 3.2);
+  src.connect(delay); delay.connect(lp); lp.connect(fb); fb.connect(delay); lp.connect(env);
+  out(env, 0.8, 0.5);
+  src.start(t); src.stop(t + 0.05);
+  setTimeout(() => { env.disconnect(); fb.disconnect(); }, (t - ac.currentTime + 3.5) * 1000);
+}
+
+// Shakuhachi: a sine with slow vibrato and breath noise, swelling in and out.
+function shakuhachi(midi, when, dur) {
+  const t = when || ac.currentTime;
+  const o = ac.createOscillator(); o.type = "sine"; o.frequency.value = hz(midi);
+  const vib = ac.createOscillator(); vib.frequency.value = 5;
+  const vg = ac.createGain(); vg.gain.setValueAtTime(0, t); vg.gain.linearRampToValueAtTime(hz(midi) * 0.012, t + dur * 0.6);
+  vib.connect(vg); vg.connect(o.frequency);
+  const noise = ac.createBufferSource(); noise.buffer = noiseBuffer(dur + 0.5);
+  const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = hz(midi) * 2; bp.Q.value = 2;
+  const ng = ac.createGain(); ng.gain.value = 0.05;
+  noise.connect(bp); bp.connect(ng);
+  const env = ac.createGain();
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.exponentialRampToValueAtTime(0.16, t + dur * 0.3);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(env); ng.connect(env); out(env, 0.7, 0.9);
+  o.start(t); vib.start(t); noise.start(t);
+  o.stop(t + dur); vib.stop(t + dur); noise.stop(t + dur);
+}
+
+// Bells: inharmonic partials with fast or slow decay.
+function bell(base, partials, decay, vel) {
+  const t = ac.currentTime;
+  partials.forEach(([ratio, amp], i) => {
+    const o = ac.createOscillator(); o.frequency.value = base * ratio;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(vel * amp, t + i * 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay * (1 - i * 0.08));
+    o.connect(g); out(g, 0.6, 1.0);
+    o.start(t); o.stop(t + decay);
+  });
+}
+
+function step() {
+  const t = ac.currentTime, len = 0.06;
+  const b = ac.createBuffer(1, ac.sampleRate * len, ac.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+  const s = ac.createBufferSource(); s.buffer = b;
+  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 500 + Math.random() * 300;
+  const g = ac.createGain(); g.gain.value = 0.22;
+  s.connect(lp); lp.connect(g); out(g, 1, 0.15); s.start(t);
+}
+
+function wisp() {
+  const t = ac.currentTime;
+  [0, 0.09, 0.18].forEach((dt, i) => {
+    const o = ac.createOscillator(); o.type = "sine";
+    o.frequency.setValueAtTime(hz(76 + i * 5), t + dt);
+    o.frequency.exponentialRampToValueAtTime(hz(88 + i * 5), t + dt + 0.5);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.08, t + dt + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.9);
+    o.connect(g); out(g, 0.5, 1.2); o.start(t + dt); o.stop(t + dt + 1);
+  });
+}
+
+// The in scale on E: E F A B C. Dawn moves to the brighter yo scale.
+const IN = [52, 53, 57, 59, 60, 64, 65, 69, 71, 72, 76];
+const YO = [50, 52, 55, 57, 59, 62, 64, 67, 69, 71, 74];
+
+class Music {
+  constructor(name) {
+    this.name = name; this.alive = true; this.scale = name === "dawn" ? YO : IN;
+    this.tempo = name === "title" ? 1.5 : name === "dawn" ? 0.9 : 1.15;
+    this.droneNodes = this.drone();
+    this.pos = 5; this.tick();
+  }
+  drone() {
+    const t = ac.currentTime, nodes = [];
+    const root = this.scale[0] - 12;
+    [root, root + 7].forEach((m, i) => {
+      const o = ac.createOscillator(); o.type = i ? "sine" : "triangle"; o.frequency.value = hz(m);
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05, t + 4);
+      const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 400;
+      o.connect(lp); lp.connect(g); out(g, 0.8, 0.5); o.start(t);
+      nodes.push([o, g]);
+    });
+    return nodes;
+  }
+  tick() {
+    if (!this.alive) return;
+    const r = Math.random();
+    // A wandering melody: small steps, sometimes a leap, sometimes a rest.
+    if (r < 0.78) {
+      this.pos = Math.max(0, Math.min(this.scale.length - 1, this.pos + [-2, -1, -1, 1, 1, 2, 3][Math.floor(Math.random() * 7)]));
+      koto(this.scale[this.pos] + 12, 0, 0.35 + Math.random() * 0.25);
+      if (Math.random() < 0.25) koto(this.scale[Math.max(0, this.pos - 2)], ac.currentTime + 0.12, 0.25);
+    }
+    if (this.name !== "title" && Math.random() < 0.06) shakuhachi(this.scale[2 + Math.floor(Math.random() * 5)] + 12, 0, 3.5);
+    if (Math.random() < 0.05) bell(1900 + Math.random() * 600, [[1, 1], [2.76, 0.4], [5.4, 0.2]], 2.4, 0.03); // furin, the wind chime
+    const wait = this.tempo * (Math.random() < 0.2 ? 2 : 1) * (0.6 + Math.random() * 0.5);
+    this.timer = setTimeout(() => this.tick(), wait * 1000);
+  }
+  stop() {
+    this.alive = false; clearTimeout(this.timer);
+    const t = ac.currentTime;
+    this.droneNodes.forEach(([o, g]) => { g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 3); o.stop(t + 3.1); });
+  }
+}
+
+function cue(text) {
+  if (!ac) return true;
+  const [key, value] = text.split("=");
+  if (key === "sfx") {
+    if (value === "step") step();
+    else if (value === "bell") bell(2400, [[1, 1], [1.5, 0.6], [2.2, 0.5], [3.3, 0.3]], 1.6, 0.12); // suzu
+    else if (value === "wisp") wisp();
+    else if (value === "torii") bell(110, [[1, 1], [2.0, 0.5], [2.76, 0.4], [5.4, 0.2]], 7, 0.25); // temple bell
+  } else if (key === "music") {
+    if (!music || music.name !== value) {
+      if (music) music.stop();
+      music = new Music(value);
+    }
+  }
+  return true;
+}
+term.parser.registerOscHandler(7701, cue);
+
+// ---------------------------------------------------------------- start
+document.getElementById("veil").addEventListener("click", () => {
+  document.getElementById("veil").remove();
+  startAudio();
+  music = new Music("title");
+  connect();
+  term.focus();
+});
+</script>
+</body>
+</html>

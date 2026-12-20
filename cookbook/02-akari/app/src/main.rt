@@ -35,11 +35,40 @@ fn env_number(name: &str, fallback: usize, low: usize, high: usize) -> usize {
     if n < low { low } else if n > high { high } else { n }
 }
 
+/// Keys held, as the web page reports them: a byte `0x80 | bits`, with up 1, down 2, left 4
+/// and right 8, sent when they change and every 50 ms while any is held.
+#[derive(Copy, Clone)]
+struct Pad {
+    bits: u8,
+    known: bool,
+    quiet: u32,
+}
+
+/// Screen directions to world steps: right is (+1, -1), down is (+1, +1).
+fn pad_step(bits: u8) -> (i32, i32) {
+    let sx = (if bits & 8 != 0 { 1 } else { 0 }) - (if bits & 4 != 0 { 1 } else { 0 });
+    let sy = (if bits & 2 != 0 { 1 } else { 0 }) - (if bits & 1 != 0 { 1 } else { 0 });
+    let dx = sx + sy;
+    let dy = sy - sx;
+    (if dx > 1 { 1 } else if dx < -1 { -1 } else { dx }, if dy > 1 { 1 } else if dy < -1 { -1 } else { dy })
+}
+
 /// What the keys pressed since the last frame ask for. `quit` is set by X or Ctrl-C.
-fn read_input(quit: &mut bool) -> Input {
+fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
     let mut input = game::NO_INPUT;
     let mut buf = [0u8; 64];
     let n = linux::read(0, &mut buf);
+    pad.quiet = pad.quiet.saturating_add(1);
+    // A page that stops reporting (a lost key-up) must not walk Mio forever.
+    if pad.quiet > 10 {
+        pad.bits = 0;
+    }
+    if pad.known {
+        let (dx, dy) = pad_step(pad.bits);
+        input.dx = dx;
+        input.dy = dy;
+        input.steady = true;
+    }
     if n <= 0 {
         return input;
     }
@@ -47,6 +76,17 @@ fn read_input(quit: &mut bool) -> Input {
     let mut i = 0;
     while i < n {
         let b = buf[i];
+        if b >= 0x80 && b < 0x90 {
+            pad.bits = b & 0x0f;
+            pad.known = true;
+            pad.quiet = 0;
+            let (dx, dy) = pad_step(pad.bits);
+            input.dx = dx;
+            input.dy = dy;
+            input.steady = true;
+            i += 1;
+            continue;
+        }
         // Arrows: ESC [ A..D.
         if b == 0x1b && i + 2 < n && buf[i + 1] == b'[' {
             let k = buf[i + 2];
@@ -212,6 +252,7 @@ fn main() {
     let mut out: Vec<u8> = Vec::new();
     push_cue(&mut out, b"music=title");
     let mut quit = false;
+    let mut pad = Pad { bits: 0, known: false, quiet: 0 };
     while !quit {
         let start = now_nanos();
         if g.time % 8 == 0 {
@@ -224,7 +265,7 @@ fn main() {
                 }
             }
         }
-        let input = read_input(&mut quit);
+        let input = read_input(&mut quit, &mut pad);
         g.step(input);
         g.render(&mut frame, &mut screen);
         screen.encode(&mut out);
