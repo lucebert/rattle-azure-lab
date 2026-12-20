@@ -62,9 +62,10 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
 - each solid thing is a dark painted shape with letters on it, chosen and colored from a
   palette per material, with contours where materials meet;
 - flat ground is a blurred painting under large, sparse glyphs fixed to the world;
-- Mio is a body in 3D, like Cinder Vigil's keeper: rounded parts on a skeleton, posed every
-  frame (a walk cycle driven by the distance walked, so each foot is planted and passes the
-  other; a katana cut on `J` or a click, leaving a crescent of light), turned to face where
+- Mio is a body in 3D, built like Cinder Vigil's keeper: surfaces (a long coat open in front
+  whose sides follow the legs, a torso lathed around the spine, bag sleeves lined in red, a
+  wide sugegasa) and rounded parts on a skeleton, posed every frame (a sine walk driven by
+  the distance walked, so the feet alternate under the hem; a katana cut on `J` or a click, leaving a crescent of light), turned to face where
   she walks, rasterized into cells with depth and normals, lit by the moon and her lantern,
   with contours where one part passes in front of another; her hair, scarf and lantern hang
   on ropes that the wind and her steps swing;

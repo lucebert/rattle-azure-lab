@@ -635,17 +635,18 @@ function advanceChain(links, dt, t, vx) {
 }
 
 // ---------------------------------------------------------------- Mio, in 3D
-// Like Cinder Vigil's keeper: a body of rounded parts on a skeleton, posed every frame,
-// rasterized into cells with depth and normals, then set in glyphs with the material
-// palettes. The gait is a real one: each foot is planted and slides back exactly as far as
-// she walks, then swings forward, lifted; the hips bob and sway over the planted foot, the
-// free arm swings against the legs. She turns to face where she walks.
+// Built the way Cinder Vigil builds its keeper: surfaces (a long coat open in front, a torso
+// lathed around the spine, bag sleeves) and rounded parts (legs, arms, hands) on a skeleton,
+// posed every frame, rasterized into cells with depth and normals, then set in glyphs with
+// the material palettes. The gait is a plain sine: the feet go to and fro half a cycle apart,
+// each side of the coat follows its leg, the free arm swings against the legs. She turns to
+// face where she walks.
 // Units: about 100 from the soles to the crown, y up, z toward the viewer.
 const WORLD_SP = 0.5; // the world's view: ground z shows at half scale on screen
 const CHAR_PITCH = 0.36, CP = Math.cos(CHAR_PITCH), SP = Math.sin(CHAR_PITCH); // a lower view for her
 const MATS = "CHRtgowvdhFKjuBLxyakqsY";
 const MAT = {}; for (let i = 0; i < MATS.length; i++) MAT[MATS[i]] = i + 1;
-const STEP = 33; // a step, in units
+const STEP = 28; // a step, in units
 const mio = {
   yaw: 0.3, yawSet: false, dist: 0, last: null, speed: 0, walk: 0, attack: -1, trail: [],
   hair: rope(5, 4), scarfA: rope(7, 4.5), scarfB: rope(6, 4.5), lamp: rope(3, 3.5),
@@ -722,47 +723,40 @@ function poseMio(dt, t, mx, mz) {
   const twist = atk < 0 ? 0 : atk < 0.1 ? -0.45 * (atk / 0.1) : atk < 0.26 ? -0.45 + 1.15 * smooth01(cut) : 0.7 * (1 - smooth01((atk - 0.36) / 0.26));
   const yaw = mio.yaw, F = [Math.cos(yaw), 0, Math.sin(yaw)], S = [-Math.sin(yaw), 0, Math.cos(yaw)];
   // Shoulders turn against the hips: the right shoulder back as the right foot leads.
-  const ty = yaw + twist * 0.8 - Math.cos(cyc * 2 * Math.PI) * 0.1 * w;
+  const ty = yaw + twist * 0.8 - Math.sin(cyc * 2 * Math.PI) * 0.12 * w;
   const TF = [Math.cos(ty), 0, Math.sin(ty)], TS = [-Math.sin(ty), 0, Math.cos(ty)];
   const P = (fw, sd, y) => [F[0] * fw + S[0] * sd, y, F[2] * fw + S[2] * sd];
   const T = (base, fw, sd, dy) => [base[0] + TF[0] * fw + TS[0] * sd, base[1] + dy, base[2] + TF[2] * fw + TS[2] * sd];
   const breathe = Math.sin(t * 2.1) * 0.4;
   const lunge = atk >= 0 && atk < 0.45 ? smooth01(atk / 0.12) * (1 - smooth01((atk - 0.3) / 0.15)) : 0;
 
-  // Legs: stance (half the cycle) slides the foot back by one step; swing brings it forward.
+  // Legs: each foot goes to and fro on a sine, half a cycle apart, and is lifted while it
+  // comes forward. Under a long coat only the shins and feet show, so the rhythm is what reads.
   const legs = [1, -1].map((side) => {
-    const p = (cyc + (side > 0 ? 0 : 0.5)) % 1;
-    let fwd, lift, toe;
-    if (p < 0.5) { fwd = STEP / 2 - (p / 0.5) * STEP; lift = 0; toe = p > 0.4 ? (p - 0.4) * 6 : 0; }
-    else {
-      // Swing: the heel rises behind her first, then the foot passes under her, low.
-      const u = (p - 0.5) / 0.5;
-      fwd = -STEP / 2 + STEP * smooth01(Math.max(0, (u - 0.1) / 0.9));
-      lift = Math.sin(Math.PI * Math.min(1, u * 1.25)) * 7;
-      toe = -Math.sin(Math.PI * Math.min(1, u * 1.6)) * 0.9;
-    }
-    fwd *= w; lift *= w; toe *= w;
+    const ph = cyc * 2 * Math.PI + (side > 0 ? 0 : Math.PI);
+    let fwd = Math.sin(ph) * STEP / 2 * w;
+    const lift = Math.max(0, Math.cos(ph)) * 5 * w * Math.max(0, Math.sin(ph + 1.2));
+    const toe = -Math.max(0, Math.cos(ph)) * 0.5 * w;
     if (side > 0) fwd += lunge * 9;
-    return { side, p, fwd, lift, toe };
+    return { side, p: ph, fwd, lift, toe };
   });
-  // The hips: lowest when both feet are down (a foot lands at cyc 0 and 0.5, the legs then
-  // spread a whole step), highest over the planted foot; they lean over it.
-  const reach = Math.sqrt(45.8 * 45.8 + (STEP / 2) * (STEP / 2)) - 45.8;
-  const bob = -w * (reach + 0.8) * (0.5 + 0.5 * Math.cos(cyc * 4 * Math.PI)) - w * 0.8 + breathe * 0.3 - lunge * 4;
-  const pelvis = P(lunge * 3, Math.sin(cyc * 2 * Math.PI) * 1.6 * w, 50.6 + bob);
-  const lean = 2.5 * w + lunge * 4;
-  const chest = T(pelvis, lean, 0, 21 + breathe), neck = T(pelvis, lean * 1.3, 0, 30 + breathe);
-  const head = T(pelvis, lean * 1.45 + 0.8, 0, 37.5 + breathe);
+  // The hips sink a little when the feet are spread, and lean over the foot that carries her.
+  const gait = Math.sin(cyc * 2 * Math.PI);
+  const bob = -w * 1.6 * Math.abs(gait) + breathe * 0.3 - lunge * 4;
+  const pelvis = P(lunge * 3, Math.cos(cyc * 2 * Math.PI) * 0.9 * w, 47 + bob);
+  const lean = 2 * w + lunge * 4;
+  const chest = T(pelvis, lean, 0, 15 + breathe), neck = T(pelvis, lean * 1.3, 0, 22 + breathe);
+  const head = T(pelvis, lean * 1.45 + 0.8, 0, 27.5 + breathe);
   for (const L of legs) {
-    L.hip = add(pelvis, P(0, L.side * 4.2, -2));
-    L.ankle = P(L.fwd, L.side * 4.6, 3.4 + L.lift);
-    L.knee = ik(L.hip, L.ankle, 23, 22.8, F);
+    L.hip = add(pelvis, P(0, L.side * 4, -2));
+    L.ankle = P(L.fwd, L.side * 4.4, 3.4 + L.lift);
+    L.knee = ik(L.hip, L.ankle, 21, 21, F);
     const tf = [F[0] * Math.cos(L.toe), Math.sin(L.toe) * 0.4, F[2] * Math.cos(L.toe)];
     L.toeP = add(L.ankle, tf, 5); L.heel = add(L.ankle, F, -1.6);
   }
   // Arms: the left swings against the stride; the right rests on the hilt, or cuts.
-  const shoulder = (side) => T(chest, 0, side * 10, 7);
-  const hilt = T(pelvis, 8, -5, 6);
+  const shoulder = (side) => T(chest, 0, side * 8.6, 4);
+  const hilt = T(pelvis, 8, -5, 4);
   let blade = null, rh = hilt;
   if (atk >= 0 && atk < 0.5) {
     const beta = atk < 0.1 ? -2.1 : atk < 0.26 ? -2.1 + 3.9 * smooth01(cut) : 1.8;
@@ -772,14 +766,14 @@ function poseMio(dt, t, mx, mz) {
     rh = add(T(chest, 0, 0, -4), bd, 14);
     blade = { from: add(rh, bd, -6), to: add(rh, bd, 38), dir: bd };
   }
-  const swingL = Math.cos(cyc * 2 * Math.PI) * 8 * w; // left arm forward with the right leg
-  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 10) : add(T(shoulder(-1), swingL, -3.5, -25), [0, Math.abs(swingL) * 0.15, 0]);
+  const swingL = gait * 7 * w; // left arm forward with the right leg
+  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 8) : add(T(shoulder(-1), swingL, -3, -21), [0, Math.abs(swingL) * 0.15, 0]);
   const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
     const sh = shoulder(side);
-    const elbow = ik(sh, hand, 14, 13, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
+    const elbow = ik(sh, hand, 12, 11.5, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
     return { side, sh, elbow, hand };
   });
-  return { F, S, TF, TS, P, T, w, atk, cut, pelvis, chest, neck, head, legs, arms, blade, rh, lean };
+  return { F, S, TF, TS, P, T, w, atk, cut, pelvis, chest, neck, head, legs, arms, blade, rh, lean, gait };
 }
 
 // The raster: per cell, the nearest depth, its material, part and normal.
@@ -799,7 +793,7 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   swing(mio.hair, T(head, -4.5, 0, 2), dt, t, move, wind, 120);
   swing(mio.scarfA, T(neck, -3.5, 1.2, -1), dt, t + 1, move, [wind[0] * 1.6, 0, wind[2]], 160);
   swing(mio.scarfB, T(neck, -3.5, -1.2, -1.5), dt, t + 2.3, move, [wind[0] * 1.3, 0, wind[2] * 1.4], 180);
-  swing(mio.lamp, T(pelvis, 2, 9, 2), dt, t * 0.5, move, [wind[0] * 0.08, 0, 0], 400);
+  swing(mio.lamp, T(pelvis, 2, 10, 0), dt, t * 0.5, move, [wind[0] * 0.08, 0, 0], 400);
 
   const heightPx = 112 * k;
   const W = Math.ceil((heightPx * 1.9) / gw), H = Math.ceil((heightPx * 1.25) / gh);
@@ -834,6 +828,52 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     const n = Math.max(1, Math.ceil(len / (Math.min(ra, rc) * 0.4)));
     for (let i = 0; i <= n; i++) sphere(lerp3(a, c, i / n), ra + (rc - ra) * (i / n), m, glow);
   };
+  // Surfaces, as Cinder Vigil builds its keeper: a grid of vertices (point and normal, in
+  // world units) cut into triangles; each cell keeps the nearest one. The inside of an open
+  // surface shows its lining, darker.
+  const vn = (n) => [n[0], -(n[1] * CP - n[2] * SP), n[1] * SP + n[2] * CP];
+  const tri = (A, B, C, m, inside) => {
+    const ax = A.s[0] / gw - 0.5, ay = A.s[1] / gh - 0.5, bx = B.s[0] / gw - 0.5, by = B.s[1] / gh - 0.5, cx = C.s[0] / gw - 0.5, cy = C.s[1] / gh - 0.5;
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (Math.abs(area) < 1e-6) return;
+    const x0 = Math.max(0, Math.ceil(Math.min(ax, bx, cx))), x1 = Math.min(W - 1, Math.floor(Math.max(ax, bx, cx)));
+    const y0 = Math.max(0, Math.ceil(Math.min(ay, by, cy))), y1 = Math.min(H - 1, Math.floor(Math.max(ay, by, cy)));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / area, v = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / area;
+      if (u < -1e-4 || v < -1e-4 || u + v > 1.0001) continue;
+      const i = y * W + x, z = A.s[2] + u * (B.s[2] - A.s[2]) + v * (C.s[2] - A.s[2]);
+      if (z <= b.depth[i]) continue;
+      let nx = A.n[0] + u * (B.n[0] - A.n[0]) + v * (C.n[0] - A.n[0]);
+      let ny = A.n[1] + u * (B.n[1] - A.n[1]) + v * (C.n[1] - A.n[1]);
+      let nz = A.n[2] + u * (B.n[2] - A.n[2]) + v * (C.n[2] - A.n[2]);
+      let mm = m;
+      if (nz < 0) { nx = -nx * 0.5; ny = -ny * 0.5; nz = -nz * 0.3; if (inside) mm = inside; }
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      b.depth[i] = z; b.mat[i] = mm; b.part[i] = part; b.nx[i] = nx / nl; b.ny[i] = ny / nl; b.nz[i] = nz / nl;
+      b.wy[i] = A.p[1] + u * (B.p[1] - A.p[1]) + v * (C.p[1] - A.p[1]); b.glow[i] = 0;
+    }
+  };
+  const vert = (p, n) => ({ p, s: proj(p), n: vn(n) });
+  const sheet = (across, down, vertex, m, inside) => {
+    part = group || (part % 200) + 1;
+    let last = null;
+    for (let j = 0; j <= down; j++) {
+      const row = [];
+      for (let i = 0; i <= across; i++) {
+        row.push(vertex(i / across, j / down));
+        if (i && j) { tri(last[i - 1], last[i], row[i], m, inside); tri(last[i - 1], row[i], row[i - 1], m, inside); }
+      }
+      last = row;
+    }
+  };
+  // A body of revolution around a bent spine: `ring(v)` gives the centre, the two radii and
+  // the frame (forward, side) at height v.
+  const lathe = (segs, rows, ring, m, inside) => sheet(segs, rows, (u, v) => {
+    const { c, rf, rs, f, sd } = ring(v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const p = [c[0] + f[0] * ca * rf + sd[0] * sa * rs, c[1], c[2] + f[2] * ca * rf + sd[2] * sa * rs];
+    const n = [f[0] * ca / rf + sd[0] * sa / rs, 0.15, f[2] * ca / rf + sd[2] * sa / rs], nl = Math.hypot(...n);
+    return vert(p, [n[0] / nl, n[1] / nl, n[2] / nl]);
+  }, m, inside);
   // A flat-ish body part: two capsules side by side, `half` apart from the middle.
   const slab = (a, c, half, ra, rc, m, side) => { capsule(add(a, side, -half), add(c, side, -half), ra, rc, m); capsule(add(a, side, half), add(c, side, half), ra, rc, m); };
   const ropeDraw = (r, r0, r1, m) => { for (let i = 0; i + 1 < r.p.length; i++) capsule(r.p[i], r.p[i + 1], r0 + (r1 - r0) * i / r.p.length, r0 + (r1 - r0) * (i + 1) / r.p.length, m); };
@@ -843,36 +883,63 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   ropeDraw(mio.hair, 2.2, 1, M.h);
   for (const L of legs) {
     group = L.side > 0 ? 210 : 211;
-    // Hakama: wide trousers over each leg, flaring to the hem; tabi and geta under them.
-    capsule(L.hip, L.knee, 4.6, 4.8, M.H);
-    capsule(L.knee, add(L.ankle, [0, 5.5, 0]), 4.6, 5.2, M.H);
+    // Narrow hakama legs, gathered at the shin; tabi and geta under them.
+    capsule(L.hip, L.knee, 4, 3.8, M.H);
+    capsule(L.knee, add(L.ankle, [0, 3.5, 0]), 3.7, 3.2, M.H);
     capsule(add(L.ankle, [0, 3, 0]), add(L.ankle, [0, 0.5, 0]), 1.6, 1.7, M.t);
-    capsule(L.heel, L.toeP, 1.7, 1.5, M.t);
-    capsule(add(L.heel, [0, -1.6, 0]), add(L.toeP, [0, -1.6, 0]), 1, 1, M.g);
+    capsule(L.heel, L.toeP, 1.8, 1.6, M.t);
+    capsule(add(L.heel, [0, -1.6, 0]), add(L.toeP, [0, -1.6, 0]), 1.1, 1.1, M.g);
+  }
+  // The coat: one surface from the waist to below the knees, open in front. Each side of it
+  // follows its leg, so the hem swings with the stride; it trails as she walks, and ripples.
+  {
+    const lf = legs[0].fwd, rf = legs[1].fwd, hem = 13, top = pelvis[1] + 3, gap = 0.32 + 0.08 * w;
+    const trailBack = -Math.min(5, mio.speed / 22);
+    group = 240;
+    sheet(40, 14, (u, v) => {
+      const a = gap + u * (Math.PI * 2 - 2 * gap); // 0 is straight ahead; the opening is in front
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const y = top + (hem - top) * v;
+      const follow = (lf + (rf - lf) * (0.5 - 0.5 * sa)) * Math.pow(v, 1.4) * 0.8;
+      const ripple = Math.cos(a * 7 + t * 2.4 + v * 3) * v * v * 0.9;
+      const rf0 = 6.2 + v * 4.6 + ripple, rs0 = 6.8 + v * 3.6 + ripple * 0.6;
+      const fw = ca * rf0 + follow + trailBack * v * v * (1 - ca) * 0.5, sd = sa * rs0;
+      const p = [pelvis[0] + F[0] * fw + S[0] * sd, y + v * v * Math.max(0, Math.sin(a * 2 + t)) * 0.6, pelvis[2] + F[2] * fw + S[2] * sd];
+      const n = [F[0] * ca + S[0] * sa, 0.25, F[2] * ca + S[2] * sa];
+      return vert(p, n);
+    }, M.C, M.l);
   }
   group = 0;
   const side = q.TS;
-  // The hakama's waist, the kimono's body, the obi.
-  slab(add(pelvis, [0, -4, 0]), add(pelvis, [0, 3, 0]), 3, 4.8, 4.8, M.H, side);
+  // The torso, lathed around the spine: waist, chest, shoulders; the obi over the waist.
   group = 220;
-  slab(add(pelvis, [0, 4, 0]), chest, 3.8, 4.2, 6, M.C, side);
+  lathe(28, 8, (v) => {
+    const c = lerp3(add(pelvis, [0, 2, 0]), add(neck, [0, -1, 0]), v);
+    const rf = [5.6, 5.4, 5.6, 6, 6.2, 6, 5.4, 4.4, 3.2][Math.round(v * 8)];
+    const rs = [6.6, 6.4, 6.8, 7.4, 8.2, 8.8, 8.6, 6.8, 3.6][Math.round(v * 8)];
+    return { c, rf, rs, f: q.TF, sd: q.TS };
+  }, M.C);
+  group = 221;
+  lathe(28, 2, (v) => ({ c: add(pelvis, [0, 2 + v * 5, 0]), rf: 6.1, rs: 7.1, f: F, sd: S }), M.o);
   group = 0;
-  slab(add(pelvis, [0, 2.5, 0]), add(pelvis, [0, 7, 0]), 3.6, 4.6, 4.7, M.o, side);
-  capsule(T(chest, 4.6, 0, 6), T(chest, 5.6, 0, -6), 2.2, 1.6, M.R); // red kimono at the chest
-  capsule(T(chest, 5.9, 2.2, 7), T(chest, 6.6, -0.3, -6), 0.6, 0.6, M.w); // collar
-  capsule(T(chest, 5.9, -2.2, 7), T(chest, 6.6, 0.3, -6), 0.6, 0.6, M.w);
-  capsule(arms[0].sh, arms[1].sh, 4, 4, M.C);
+  capsule(T(chest, 5.2, 0, 4), T(chest, 5.6, 0, -6), 2, 1.4, M.R); // red kimono at the chest
+  capsule(T(chest, 5.6, 2.6, 5), T(chest, 6.2, -0.3, -7), 0.6, 0.6, M.w); // collar
+  capsule(T(chest, 5.6, -2.6, 5), T(chest, 6.2, 0.3, -7), 0.6, 0.6, M.w);
   for (const A of arms) {
     group = A.side > 0 ? 230 : 231;
-    capsule(A.sh, A.elbow, 3.4, 2.9, M.C);
-    capsule(A.elbow, A.hand, 2.9, 2.2, M.C);
-    // The wide kimono sleeve hangs from the arm and trails, its lining red at the cuff.
-    const top = lerp3(A.sh, A.elbow, 0.55), mid = lerp3(A.elbow, A.hand, 0.25);
-    const drop = [-mx * 1.5, -9, -mz * 1.5];
-    capsule(top, add(top, drop), 3.6, 4.6, M.C);
-    capsule(mid, add(mid, drop), 3.6, 4.8, M.C);
-    capsule(add(mid, drop, 1.05), add(top, drop, 1.05), 1.4, 1.4, M.l);
-    sphere(A.hand, 1.9, M.d);
+    capsule(A.sh, A.elbow, 3.2, 2.7, M.C);
+    capsule(A.elbow, A.hand, 2.7, 2, M.C);
+    // The wide kimono sleeve: a bag hanging from the arm, open at the cuff, red inside.
+    const along = [A.hand[0] - A.sh[0], A.hand[1] - A.sh[1], A.hand[2] - A.sh[2]];
+    const drag = [-mx * 1.2, 0, -mz * 1.2];
+    sheet(14, 6, (u, v) => {
+      const a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      const c = add(A.sh, along, 0.15 + v * 0.7);
+      const depth = 3.2 + v * 2.4, hang = 2.5 + v * 7;
+      const p = [c[0] + q.TF[0] * ca * depth + drag[0] * v + q.TS[0] * sa * 2.6 * A.side * 0.4, c[1] - (0.5 - 0.5 * Math.cos(a + Math.PI / 2)) * hang + sa * 1.5, c[2] + q.TF[2] * ca * depth + drag[2] * v];
+      return vert(p, [q.TF[0] * ca + q.TS[0] * sa * A.side, 0.1, q.TF[2] * ca + q.TS[2] * sa * A.side]);
+    }, M.C, M.l);
+    sphere(A.hand, 1.8, M.d);
   }
   group = 0;
   // The katana: scabbard through the obi on her left; the blade out when she cuts.
@@ -887,13 +954,13 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     capsule(mouth, T(mouth, 10, 0.6, 4), 1.0, 0.9, M.j);
   }
   // Neck, scarf at the throat, head lost in shadow.
-  capsule(add(neck, [0, -2, 0]), head, 2.3, 2.3, M.v);
+  capsule(add(neck, [0, -2, 0]), head, 2.2, 2.2, M.v);
   for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; sphere(add(neck, [Math.cos(a) * 3.2, -0.5, Math.sin(a) * 3.2]), 2.1, M.F); }
-  sphere(head, 5.4, M.v);
+  sphere(head, 5, M.v);
   // The sugegasa: a cone, tilted down to the front, low over the face.
   {
-    const R = 14.5, hh = 8.5, tilt = 0.2 + 0.04 * w;
-    const top = add(head, [0, 7.5, 0]);
+    const R = 19, hh = 8, tilt = 0.18 + 0.04 * w;
+    const top = add(head, [0, 6.5, 0]);
     const fw = [F[0] * Math.cos(tilt), -Math.sin(tilt), F[2] * Math.cos(tilt)];
     const up = [F[0] * Math.sin(tilt), Math.cos(tilt), F[2] * Math.sin(tilt)];
     const steps = Math.ceil((R * k) / Math.min(gw, gh) * 2.4);
@@ -962,6 +1029,8 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     let s = 0.06 + diff * 0.72 + rim + warm * 0.16 - (b.wy[i] < 10 ? 0.06 : 0);
     // The hakama's pleats follow its curve.
     if (key === "H" && Math.floor((nx + 1) * 5) % 2) s *= 0.72;
+    // The coat's folds: lit ridges and darker valleys running down to the hem.
+    if (pi === 240) s = s * (0.8 + 0.35 * Math.max(0, Math.sin((nx + 1) * 9))) + 0.04;
     if (edge) s *= 0.45;
     if (b.glow[i]) s = Math.max(s, 0.55 + 0.4 * (1 - Math.min(1, Math.hypot(nx, ny))) + (key === "L" ? 0.05 * Math.sin(t * 13) : 0));
     if (key === "B") s = Math.max(s, 0.45 + rim);
