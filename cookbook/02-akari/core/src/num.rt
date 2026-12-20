@@ -67,3 +67,20 @@ pub fn quarter(tw: i32) -> i32
     let q = zoom(tw) / 4;
     if q < 1 { 1 } else if q > 8 { 8 } else { q }
 }
+
+/// A tile coordinate, brought near the world: actors and stamps never stray far from it.
+pub fn tile(v: i32) -> i32
+    ensures low { pos 0 ≤ℤ result +ℤ pos 16 }
+    ensures high { result ≤ℤ pos 80 }
+{
+    clamp(v, -16, 80)
+}
+
+/// The square of a distance, which saturates past 4096.
+pub fn square(d: i32) -> i32
+    ensures low { pos 0 ≤ℤ result }
+    ensures high { result ≤ℤ pos 16777216 }
+{
+    let a = if d > 4096 || d < -4096 { 4096 } else if d < 0 { 0 - d } else { d };
+    a * a
+}

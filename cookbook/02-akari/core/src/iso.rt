@@ -114,14 +114,21 @@ pub fn base_color(v: u8) -> Rgb {
 }
 
 /// The depth of a voxel: nearer voxels have more. Zero is the sky.
-pub fn depth(x: i32, y: i32, z: i32) -> u16 {
+pub fn depth(x: i32, y: i32, z: i32) -> u16
+    ensures { result ≤ 60000 }
+{
     let (x, y, z) = (coord(x), coord(y), coord(z));
     let d = (x + y + z) * 4 + 8;
     if d < 1 { 1 } else if d > 60000 { 60000 } else { d as u16 }
 }
 
 /// The screen position of a world point given in 1/16 of a voxel.
-pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32) {
+pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32)
+    ensures x_low { pos 0 ≤ℤ result.0 +ℤ pos 1048576 }
+    ensures x_high { result.0 ≤ℤ pos 1048576 }
+    ensures y_low { pos 0 ≤ℤ result.1 +ℤ pos 1048576 }
+    ensures y_high { result.1 ≤ℤ pos 1048576 }
+{
     let (x16, y16, z16) = (coord(x16) as i64, coord(y16) as i64, coord(z16) as i64);
     let tw = zoom(cam.tw) as i64;
     // Shifts, not divisions: they floor instead of truncating, a pixel at most.
@@ -133,8 +140,11 @@ pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32) {
 }
 
 /// A length given at the sprites' own zoom, at the camera's zoom.
-pub fn scaled(n: i32, cam: Camera) -> i32 {
-    coord(n) * zoom(cam.tw) / SPRITE_TW
+pub fn scaled(n: i32, cam: Camera) -> i32
+    ensures low { pos 0 ≤ℤ result +ℤ pos 1048576 }
+    ensures high { result ≤ℤ pos 1048576 }
+{
+    coord(crate::num::clamp(n, -4096, 4096) * zoom(cam.tw) / SPRITE_TW)
 }
 
 fn shade(c: Rgb, face: u8) -> Rgb {
@@ -340,8 +350,8 @@ pub fn draw_sprite_at(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb]
     }
     let wmax = crate::num::at_most_us(wmax, 256) as i32;
     let tw = zoom(cam.tw);
-    let dw = (wmax * tw + native - 1) / native;
-    let dh = (n * tw + native - 1) / native;
+    let dw = crate::num::at_most((wmax * tw + native - 1) as u32 / native as u32, 4096) as i32;
+    let dh = crate::num::at_most((n * tw + native - 1) as u32 / native as u32, 4096) as i32;
     let left = coord(sx) - dw / 2;
     let top = coord(sy) - dh + 1;
     let ink = color::scale(color::rgb(12, 8, 18), k);

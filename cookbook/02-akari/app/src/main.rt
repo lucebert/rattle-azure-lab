@@ -54,6 +54,7 @@ fn pad_step(bits: u8) -> (i32, i32) {
 }
 
 /// What the keys pressed since the last frame ask for. `quit` is set by X or Ctrl-C.
+#[unconfined]
 fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
     let mut input = game::NO_INPUT;
     let mut buf = [0u8; 64];
@@ -174,9 +175,11 @@ fn now_nanos() -> u64 {
     linux::clock_gettime(1, &mut t);
     let mut secs: u64 = 0;
     let mut nanos: u64 = 0;
-    let mut i = 8;
-    while i > 0 {
-        i -= 1;
+    let mut k = 0;
+    while k < 8 {
+        // Little-endian: the last byte is the most significant, so it goes in first.
+        let i = 7 - k;
+        k += 1;
         secs = (secs << 8) | t[i] as u64;
         nanos = (nanos << 8) | t[8 + i] as u64;
     }
@@ -201,10 +204,7 @@ fn sleep_nanos(n: u64) {
 #[unconfined]
 fn terminal_size() -> Option<(usize, usize)> {
     let mut ws = [0u8; 8];
-    let mut r = linux::ioctl_tiocgwinsz(1, 0x5413, &mut ws);
-    if r != 0 {
-        r = linux::ioctl_tiocgwinsz(1, 0, &mut ws);
-    }
+    let r = linux::ioctl_tiocgwinsz(1, 0x5413, &mut ws);
     if r != 0 {
         return None;
     }
@@ -227,7 +227,7 @@ fn shot(frames: usize) {
     let mut frame = Frame::new(env_number("SHOT_W", 400, 40, 1024), env_number("SHOT_H", 240, 20, 512));
     let mut screen = Screen::new(frame.w / ascii::CW, frame.h / ascii::CH);
     let mut g = Game::new();
-    let walk = env_number("SHOT_WALK", 0, 0, 1000);
+    let walk = akari_core::num::at_most_us(env_number("SHOT_WALK", 0, 0, 1000), 1000);
     let mut i = 0;
     while i < frames {
         let mut input = game::NO_INPUT;
@@ -239,9 +239,9 @@ fn shot(frames: usize) {
     }
     let mut out: Vec<u8> = Vec::new();
     ascii::push_bytes(&mut out, b"P6\n");
-    ascii::push_number(&mut out, frame.w as u32);
+    ascii::push_number(&mut out, akari_core::num::at_most_us(frame.w, akari_core::frame::MAX_W) as u32);
     out.push(b' ');
-    ascii::push_number(&mut out, frame.h as u32);
+    ascii::push_number(&mut out, akari_core::num::at_most_us(frame.h, akari_core::frame::MAX_H) as u32);
     ascii::push_bytes(&mut out, b"\n255\n");
     let mut y = 0;
     while y < frame.h {
@@ -265,10 +265,12 @@ fn main() {
         shot(shots);
         return;
     }
-    let (mut cols, mut rows) = match terminal_size() {
+    let (c0, r0) = match terminal_size() {
         Some(size) => size,
         None => (env_number("COLUMNS", 160, 40, 1600), env_number("LINES", 50, 20, 400)),
     };
+    let mut cols = akari_core::num::at_most_us(c0, ascii::MAX_COLS);
+    let mut rows = akari_core::num::at_most_us(r0, ascii::MAX_ROWS);
     let mut frame = Frame::new(cols * ascii::CW, rows * ascii::CH);
     let mut screen = Screen::new(cols, rows);
     let mut g = Game::new();
@@ -281,6 +283,7 @@ fn main() {
         let start = now_nanos();
         if g.time % 8 == 0 {
             if let Some((c, r)) = terminal_size() {
+                let (c, r) = (akari_core::num::at_most_us(c, ascii::MAX_COLS), akari_core::num::at_most_us(r, ascii::MAX_ROWS));
                 if c != cols || r != rows {
                     cols = c;
                     rows = r;

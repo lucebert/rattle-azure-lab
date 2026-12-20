@@ -6,12 +6,12 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 bin="${AKARI_BIN:-}"
 if [[ -z "$bin" ]]; then
-  for candidate in "$here/akari" "$here/bazel-bin/app/akari" "$here/bazel-bin/app/akari_unproved"; do
+  for candidate in "$here/akari" "$here/bazel-bin/app/akari"; do
     if [[ -x "$candidate" ]]; then bin="$candidate"; break; fi
   done
 fi
 if [[ -z "$bin" ]]; then
-  echo "No akari binary found. Build it with: bazel build //app:akari_unproved" >&2
+  echo "No akari binary found. Build it with: ./build.sh" >&2
   exit 1
 fi
 

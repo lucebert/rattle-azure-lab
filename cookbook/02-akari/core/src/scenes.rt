@@ -4,7 +4,16 @@
 use std::vec::Vec;
 use crate::color::{self, Rgb};
 use crate::light::Light;
+use crate::num::clamp;
 use crate::world::{self, World};
+
+/// A stamp's position, brought near the world: stamps may hang over its edges, never far.
+fn near(v: i32) -> i32
+    ensures low { pos 0 ≤ℤ result +ℤ pos 16 }
+    ensures high { result ≤ℤ pos 80 }
+{
+    clamp(v, -16, 80)
+}
 
 /// The ground's top voxel is at this height, away from the shrine hill.
 pub const GROUND: i32 = 2;
@@ -25,12 +34,15 @@ const WARM: Rgb = Rgb { r: 255, g: 170, b: 80 };
 const PAPER_GLOW: Rgb = Rgb { r: 255, g: 190, b: 120 };
 
 fn lamp(x: i32, y: i32, z: i32, radius: i32, color: Rgb, power: u32) -> Light {
+    let (x, y, z, radius) = (near(x), near(y), near(z), near(radius));
     Light { x: x * 16 + 8, y: y * 16 + 8, z: z * 16 + 8, radius: radius * 16, color, power }
 }
 
 /// The height of the ground at a column of Kawabe: flat, rising toward the shrine in the north.
-fn kawabe_height(x: i32, y: i32) -> i32 {
-    let s = x + y;
+fn kawabe_height(x: i32, y: i32) -> i32
+    ensures { result ≤ℤ pos 32 }
+{
+    let s = clamp(x, 0, 63) + clamp(y, 0, 63);
     if s < 26 { GROUND + (26 - s + 3) / 4 } else { GROUND }
 }
 
@@ -40,6 +52,7 @@ const BRIDGE_X0: i32 = 20;
 const BRIDGE_X1: i32 = 23;
 
 fn stone_lantern(w: &mut World, lights: &mut Vec<Light>, x: i32, y: i32) {
+    let (x, y) = (near(x), near(y));
     let g = w.ground(x, y);
     w.set(x, y, g + 1, world::STONE);
     w.set(x, y, g + 2, world::STONE);
@@ -50,7 +63,8 @@ fn stone_lantern(w: &mut World, lights: &mut Vec<Light>, x: i32, y: i32) {
 
 /// A house of wood and paper, `x0..x1 x y0..y1`, with a gabled roof and lit windows on the two
 /// walls that face the camera. `door` opens the +x wall (true) or the +y wall (false).
-fn house(w: &mut World, lights: &mut Vec<Light>, x0: i32, y0: i32, x1: i32, y1: i32, door_on_x: bool) {
+fn house(w: &mut World, lights: &mut Vec<Light>, ax: i32, ay: i32, bx: i32, by: i32, door_on_x: bool) {
+    let (x0, y0, x1, y1) = (near(ax), near(ay), near(bx), near(by));
     let g = w.ground(x0, y0);
     w.fill(x0, y0, g, x1, y1, g + 1, world::PLANK);
     let mut z = g + 1;
@@ -65,7 +79,7 @@ fn house(w: &mut World, lights: &mut Vec<Light>, x0: i32, y0: i32, x1: i32, y1: 
                     let front = x == x1 - 1 || y == y1 - 1;
                     let v = if corner || z == g + 3 {
                         world::WOOD
-                    } else if front && z == g + 2 && (x + y) % 3 != 0 {
+                    } else if front && z == g + 2 && (clamp(x, 0, 99) + clamp(y, 0, 99)) % 3 != 0 {
                         world::PAPER_LIT
                     } else {
                         world::PAPER
@@ -89,20 +103,22 @@ fn house(w: &mut World, lights: &mut Vec<Light>, x0: i32, y0: i32, x1: i32, y1: 
         w.set(dx, y1 - 1, g + 2, world::AIR);
     }
     // The roof: layers that step in along x, overhanging by one.
-    let mut k = 0;
-    while k < 6 {
+    let mut ku: u32 = 0;
+    while ku < 6 {
+        let k = ku as i32;
         let a = x0 - 1 + k;
         let b = x1 + 1 - k;
         if a >= b {
             break;
         }
         w.fill(a, y0 - 1, g + 4 + k, b, y1 + 1, g + 5 + k, world::ROOF);
-        k += 1;
+        ku += 1;
     }
     lights.push(lamp(x1, y1, g + 2, 8, PAPER_GLOW, 220));
 }
 
-fn torii(w: &mut World, x0: i32, y: i32, x1: i32) {
+fn torii(w: &mut World, ax: i32, ay: i32, bx: i32) {
+    let (x0, y, x1) = (near(ax), near(ay), near(bx));
     let g = w.ground(x0, y);
     let mut z = g + 1;
     while z <= g + 5 {
@@ -116,36 +132,36 @@ fn torii(w: &mut World, x0: i32, y: i32, x1: i32) {
     w.set(x1 + 2, y, g + 7, world::TORII);
 }
 
-fn cherry(w: &mut World, x: i32, y: i32, seed: u32) {
+fn cherry(w: &mut World, ax: i32, ay: i32, seed: u32) {
+    let (x, y) = (near(ax), near(ay));
+    let seed = crate::num::at_most(seed, 1000);
     let g = w.ground(x, y);
     w.fill(x, y, g + 1, x + 1, y + 1, g + 4, world::BARK);
-    let mut dz = 0;
-    while dz <= 3 {
-        let mut dy = -3;
-        while dy <= 3 {
-            let mut dx = -3;
-            while dx <= 3 {
-                let d = dx * dx + dy * dy + (dz - 1) * (dz - 1) * 2;
-                let hole = color::hash((x + dx) as u32, (y + dy) as u32, seed + dz as u32) % 7 == 0;
-                if d <= 9 && !hole {
-                    w.set(x + dx, y + dy, g + 4 + dz, world::BLOSSOM);
-                }
-                dx += 1;
-            }
-            dy += 1;
+    // A crown seven by seven by four, walked by one counter: `dz` up, `dy` and `dx` across.
+    let mut k: u32 = 0;
+    while k < 4 * 7 * 7 {
+        let dz = (k / 49) as i32;
+        let dy = ((k / 7) % 7) as i32 - 3;
+        let dx = (k % 7) as i32 - 3;
+        let d = dx * dx + dy * dy + (dz - 1) * (dz - 1) * 2;
+        let hole = color::hash((x + dx + 20) as u32, (y + dy + 20) as u32, seed + dz as u32) % 7 == 0;
+        if d <= 9 && !hole {
+            w.set(x + dx, y + dy, g + 4 + dz, world::BLOSSOM);
         }
-        dz += 1;
+        k += 1;
     }
 }
 
-fn pine(w: &mut World, x: i32, y: i32) {
+fn pine(w: &mut World, ax: i32, ay: i32) {
+    let (x, y) = (near(ax), near(ay));
     let g = w.ground(x, y);
     w.fill(x, y, g + 1, x + 1, y + 1, g + 3, world::BARK);
-    let mut k = 0;
-    while k < 5 {
+    let mut ku: u32 = 0;
+    while ku < 5 {
+        let k = ku as i32;
         let r = 2 - k / 2;
         w.fill(x - r, y - r, g + 3 + k, x + r + 1, y + r + 1, g + 4 + k, world::PINE);
-        k += 1;
+        ku += 1;
     }
 }
 
@@ -165,7 +181,7 @@ pub fn kawabe() -> Scene {
             } else {
                 let h = kawabe_height(x, y);
                 w.fill(x, y, 0, x + 1, y + 1, h, world::DIRT);
-                let n = color::hash(x as u32, y as u32, 11) % 23;
+                let n = color::hash(clamp(x, 0, 63) as u32, clamp(y, 0, 63) as u32, 11) % 23;
                 let top = if y == RIVER_Y0 - 1 || y == RIVER_Y1 + 1 {
                     world::SAND
                 } else if n == 0 {

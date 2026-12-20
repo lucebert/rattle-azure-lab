@@ -5,6 +5,7 @@ use crate::ascii::Screen;
 use crate::color::{self, Rgb};
 use crate::frame::{self, Frame};
 use crate::iso::{self, Camera};
+use crate::num::{at_most_us, clamp, coord, tile};
 use crate::light::Light;
 use crate::scenes::{self, Scene};
 use crate::world;
@@ -96,22 +97,24 @@ pub struct Game {
 }
 
 fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
+    let (x, y) = (tile(x), tile(y));
     Actor { tx: x, ty: y, x16: x * 16 + 8, y16: y * 16 + 8, z16: (w.ground(x, y) + 1) * 16 }
 }
 
 fn approach(v: i32, target: i32, step: i32) -> i32 {
+    let (v, target, step) = (coord(v), coord(target), clamp(step, 0, 64));
     if v < target - step { v + step } else if v > target + step { v - step } else { target }
 }
 
 /// Moves an actor's drawn position toward the center of its tile.
 fn glide(a: &mut Actor, w: &world::World, step: i32) {
-    a.x16 = approach(a.x16, a.tx * 16 + 8, step);
-    a.y16 = approach(a.y16, a.ty * 16 + 8, step);
+    a.x16 = approach(a.x16, tile(a.tx) * 16 + 8, step);
+    a.y16 = approach(a.y16, tile(a.ty) * 16 + 8, step);
     a.z16 = approach(a.z16, (w.ground(a.tx, a.ty) + 1) * 16, step);
 }
 
 fn at_rest(a: &Actor) -> bool {
-    a.x16 == a.tx * 16 + 8 && a.y16 == a.ty * 16 + 8
+    a.x16 == tile(a.tx) * 16 + 8 && a.y16 == tile(a.ty) * 16 + 8
 }
 
 /// Can one step from `(x, y)` to `(nx, ny)`: walkable, at most one voxel up or down, and no
@@ -133,7 +136,7 @@ fn can_step(w: &world::World, x: i32, y: i32, nx: i32, ny: i32) -> bool {
 impl Game {
     pub fn new() -> Game {
         let scene = scenes::kawabe();
-        let (sx, sy) = scene.spawn;
+        let (sx, sy) = (tile(scene.spawn.0), tile(scene.spawn.1));
         let mio = actor_at(&scene.world, sx, sy);
         let kon = actor_at(&scene.world, sx + 1, sy + 1);
         let mut wisps = Vec::new();
@@ -190,7 +193,7 @@ impl Game {
         self.time = self.time.wrapping_add(1);
         self.phase_time = self.phase_time.saturating_add(1);
         self.events.clear();
-        if input.zoom > 0 && self.zoom + 1 < iso::ZOOMS.len() {
+        if input.zoom > 0 && self.zoom < iso::ZOOMS.len() - 1 {
             self.zoom += 1;
         }
         if input.zoom < 0 && self.zoom > 0 {
@@ -225,16 +228,18 @@ impl Game {
 
         // Mio moves one tile at a time, gliding between them.
         if at_rest(&self.mio) && (self.held.0 != 0 || self.held.1 != 0) {
-            let nx = self.mio.tx + self.held.0;
-            let ny = self.mio.ty + self.held.1;
+            let (hx, hy) = (clamp(self.held.0, -1, 1), clamp(self.held.1, -1, 1));
+            let (mx, my) = (tile(self.mio.tx), tile(self.mio.ty));
+            let nx = mx + hx;
+            let ny = my + hy;
             // On screen, x grows to the right and down, y to the left and down.
-            let across = self.held.0 - self.held.1;
+            let across = hx - hy;
             if across < 0 {
                 self.mio_left = true;
             } else if across > 0 {
                 self.mio_left = false;
             }
-            if can_step(&self.scene.world, self.mio.tx, self.mio.ty, nx, ny) {
+            if can_step(&self.scene.world, mx, my, nx, ny) {
                 self.mio.tx = nx;
                 self.mio.ty = ny;
                 let mut k = TRAIL - 1;
@@ -257,7 +262,7 @@ impl Game {
         // Kon walks two steps behind.
         if self.trail.len() > 2 {
             let (kx, ky) = self.trail[2];
-            let across = (kx - self.kon.tx) - (ky - self.kon.ty);
+            let across = (tile(kx) - tile(self.kon.tx)) - (tile(ky) - tile(self.kon.ty));
             if across < 0 {
                 self.kon_left = true;
             } else if across > 0 {
@@ -276,7 +281,7 @@ impl Game {
             self.bell_cooldown = BELL_COOLDOWN;
             self.events.push(EV_BELL);
         }
-        let flash = if self.bell_cooldown > BELL_COOLDOWN - 16 { (self.bell_cooldown - (BELL_COOLDOWN - 16)) as i32 } else { 0 };
+        let flash = if self.bell_cooldown > BELL_COOLDOWN - 16 { crate::num::at_most(self.bell_cooldown - (BELL_COOLDOWN - 16), 16) as i32 } else { 0 };
         let r = R_BASE + flash * 6;
         self.radius = if r > R_MAX { R_MAX } else if r < R_MIN { R_MIN } else { r };
 
@@ -287,17 +292,18 @@ impl Game {
         while j < self.wisps.len() {
             let mut wsp = self.wisps[j];
             if wsp.state == IDLE {
-                let dx = (wsp.a.x16 - self.mio.x16) as i64;
-                let dy = (wsp.a.y16 - self.mio.y16) as i64;
-                let r = self.radius as i64;
-                if dx * dx + dy * dy < r * r {
+                // Farther than 4096 (256 voxels) is out of reach anyway.
+                let d2 = crate::num::square(coord(wsp.a.x16) - coord(self.mio.x16))
+                    + crate::num::square(coord(wsp.a.y16) - coord(self.mio.y16));
+                let r2 = crate::num::square(self.radius);
+                if d2 < r2 {
                     wsp.state = FOLLOW;
                     wsp.order = self.following;
-                    self.following += 1;
+                    self.following = at_most_us(self.following, 1000) + 1;
                     self.events.push(EV_WISP);
                 }
             } else if wsp.state == FOLLOW {
-                let slot = 4 + wsp.order * 2;
+                let slot = 4 + at_most_us(wsp.order, 1000) * 2;
                 if slot < self.trail.len() {
                     let (tx, ty) = self.trail[slot];
                     wsp.a.tx = tx;
@@ -309,10 +315,10 @@ impl Game {
                     self.events.push(EV_TORII);
                 }
             } else if wsp.state == RISE {
-                wsp.rise += 2;
+                wsp.rise = clamp(wsp.rise, 0, 1000) + 2;
                 if wsp.rise > 16 * 12 {
                     wsp.state = GONE;
-                    self.freed += 1;
+                    self.freed = at_most_us(self.freed, 1000) + 1;
                 }
             }
             self.wisps[j] = wsp;
@@ -341,9 +347,9 @@ impl Game {
         let flicker = (color::hash(self.time / 2, 1, 2) % 30) as u32;
         if self.phase != TITLE {
             ls.push(Light {
-                x: self.mio.x16 + 4,
-                y: self.mio.y16 - 4,
-                z: self.mio.z16 + 20,
+                x: coord(self.mio.x16) + 4,
+                y: coord(self.mio.y16) - 4,
+                z: coord(self.mio.z16) + 20,
                 radius: self.radius,
                 color: color::rgb(255, 178, 96),
                 power: 225 + flicker,
@@ -352,7 +358,7 @@ impl Game {
         let mut j = 0;
         while j < self.floats.len() {
             let (fx, fy) = self.floats[j];
-            ls.push(Light { x: fx, y: fy * 16 + 8, z: 2 * 16 + 4, radius: 16 * 4, color: color::rgb(255, 150, 70), power: 200 });
+            ls.push(Light { x: fx, y: tile(fy) * 16 + 8, z: 2 * 16 + 4, radius: 16 * 4, color: color::rgb(255, 150, 70), power: 200 });
             j += 1;
         }
         let mut k = 0;
@@ -362,7 +368,7 @@ impl Game {
                 ls.push(Light {
                     x: wsp.a.x16,
                     y: wsp.a.y16,
-                    z: wsp.a.z16 + 24 + wsp.rise,
+                    z: coord(wsp.a.z16) + 24 + clamp(wsp.rise, 0, 1000),
                     radius: 16 * 3,
                     color: color::rgb(90, 170, 255),
                     power: 200,
@@ -385,8 +391,10 @@ impl Game {
         };
         let tw = if self.zoom < iso::ZOOMS.len() { iso::ZOOMS[self.zoom] } else { 12 };
         let (px, py) = iso::project16(fx, fy, 3 * 16, Camera { x: 0, y: 0, tw });
-        let want = Camera { x: px - f.w as i32 / 2, y: py - f.h as i32 * 3 / 5, tw };
-        self.cam = Camera { x: (self.cam.x * 5 + want.x * 3) / 8, y: (self.cam.y * 5 + want.y * 3) / 8, tw };
+        let fw = at_most_us(f.w, frame::MAX_W) as i32;
+        let fh = at_most_us(f.h, frame::MAX_H) as i32;
+        let want = Camera { x: px - fw / 2, y: py - fh * 3 / 5, tw };
+        self.cam = Camera { x: (coord(self.cam.x) * 5 + want.x * 3) / 8, y: (coord(self.cam.y) * 5 + want.y * 3) / 8, tw };
         if self.time < 2 || self.cam.tw != tw {
             self.cam = want;
         }
@@ -396,7 +404,7 @@ impl Game {
         let sky_top = color::mix(color::rgb(10, 14, 44), color::rgb(70, 90, 160), dawn);
         let sky_low = color::mix(color::rgb(58, 44, 104), color::rgb(250, 160, 120), dawn);
         let ambient = color::mix(color::rgb(60, 70, 118), color::rgb(190, 170, 170), dawn);
-        iso::draw_sky(f, sky_top, sky_low, self.time, f.w as i32 * 3 / 4, f.h as i32 / 6);
+        iso::draw_sky(f, sky_top, sky_low, self.time, fw * 3 / 4, fh / 6);
 
         let lights = self.lights();
         iso::draw_world(f, &self.scene.world, cam, &lights, ambient, self.time);
@@ -405,7 +413,7 @@ impl Game {
         let mut i = 0;
         while i < self.floats.len() {
             let (lx, ly) = self.floats[i];
-            let (sx, sy) = iso::project16(lx, ly * 16 + 8, 2 * 16, cam);
+            let (sx, sy) = iso::project16(lx, tile(ly) * 16 + 8, 2 * 16, cam);
             let d = iso::depth(lx / 16, ly, 2) + 2;
             iso::draw_sprite(f, &FLOAT_SPRITE, b"cpLlw", &[color::rgb(80, 40, 30), color::rgb(230, 120, 50), color::rgb(255, 214, 140), color::rgb(255, 160, 70), color::rgb(150, 110, 70)], sx, sy, d, 255, false, cam);
             iso::glow(f, sx, sy - iso::scaled(3, cam), iso::scaled(16, cam), color::rgb(255, 150, 60), 120);
@@ -437,10 +445,11 @@ impl Game {
         while j < self.wisps.len() {
             let wsp = self.wisps[j];
             if wsp.state != GONE {
-                let bob = ((self.time.wrapping_add(j as u32 * 13) % 40) as i32 - 20).abs() / 3;
-                let (sx, sy) = iso::project16(wsp.a.x16, wsp.a.y16, wsp.a.z16 + 20 + bob + wsp.rise, cam);
+                let bob = ((self.time.wrapping_add(at_most_us(j, 1000) as u32 * 13) % 40) as i32 - 20).abs() / 3;
+                let rise = clamp(wsp.rise, 0, 1000);
+                let (sx, sy) = iso::project16(wsp.a.x16, wsp.a.y16, coord(wsp.a.z16) + 20 + bob + rise, cam);
                 let d = iso::depth(wsp.a.tx, wsp.a.ty, wsp.a.z16 / 16 + 1) + 3;
-                let fade = if wsp.state == RISE { 255 - (wsp.rise as u32 * 255 / (16 * 12 + 1)) } else { 255 };
+                let fade = if wsp.state == RISE { 255 - (clamp(rise, 0, 192) as u32 * 255 / (16 * 12 + 1)) } else { 255 };
                 iso::glow(f, sx, sy - iso::scaled(5, cam), iso::scaled(18, cam), color::rgb(80, 160, 255), 150 * fade / 255);
                 iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade, false, cam);
             }
@@ -478,9 +487,9 @@ impl Game {
             crate::ascii::push_bytes(&mut c, b"haiku|The river is dark \xe2\x80\x94|one paper lantern drifting,|no flame to follow.");
         } else if self.phase == PLAY {
             crate::ascii::push_bytes(&mut c, b"play|");
-            crate::ascii::push_number(&mut c, self.freed as u32);
+            crate::ascii::push_number(&mut c, at_most_us(self.freed, 1000) as u32);
             c.push(b'|');
-            crate::ascii::push_number(&mut c, self.wisps.len() as u32);
+            crate::ascii::push_number(&mut c, at_most_us(self.wisps.len(), 1000) as u32);
         } else {
             crate::ascii::push_bytes(&mut c, b"dawn|The torii glows. The wisps are home.|Go gently, Grandma.|The lantern knows the river.|Dawn. The first cicada.");
         }
@@ -501,7 +510,7 @@ impl Game {
         }
         if self.phase == INTRO {
             let t = self.phase_time;
-            let row = s.rows - 6;
+            let row = if s.rows > 6 { s.rows - 6 } else { 1 };
             s.dim_rows(row - 1, row + 4, 140);
             s.text_centered(row, b"The river is dark \xe2\x80\x94", pale, fade(t, 10, 190));
             s.text_centered(row + 1, b"one paper lantern drifting,", pale, fade(t, 40, 190));
@@ -509,12 +518,12 @@ impl Game {
             return;
         }
         if self.phase == PLAY {
-            let row = s.rows - 2;
+            let row = if s.rows > 2 { s.rows - 2 } else { 0 };
             let mut line: Vec<u8> = Vec::new();
             crate::ascii::push_bytes(&mut line, "  灯 wisps home ".as_bytes());
-            crate::ascii::push_number(&mut line, self.freed as u32);
+            crate::ascii::push_number(&mut line, at_most_us(self.freed, 1000) as u32);
             line.push(b'/');
-            crate::ascii::push_number(&mut line, self.wisps.len() as u32);
+            crate::ascii::push_number(&mut line, at_most_us(self.wisps.len(), 1000) as u32);
             crate::ascii::push_bytes(&mut line, b"   WASD/ZQSD move  \xc2\xb7  SPACE bell  \xc2\xb7  lead the wisps to the torii   X quit");
             s.dim_rows(row, row + 1, 90);
             s.text(1, row, &line, gold, 230);
@@ -525,7 +534,7 @@ impl Game {
         }
         // Dawn.
         let t = self.phase_time;
-        let row = s.rows / 4;
+        let row = s.rows / 4 + 1;
         s.dim_rows(row - 1, row + 5, 150);
         s.text_centered(row, b"The torii glows. The wisps are home.", gold, fade(t, 30, 100000));
         s.text_centered(row + 2, b"Go gently, Grandma.", pale, fade(t, 80, 100000));
@@ -536,6 +545,7 @@ impl Game {
 
 /// Fades in over 20 frames from `start`, holds for `hold` frames, fades out over 20.
 fn fade(t: u32, start: u32, hold: u32) -> u32 {
+    let (start, hold) = (crate::num::at_most(start, 1 << 24), crate::num::at_most(hold, 1 << 24));
     if t < start {
         0
     } else if t < start + 20 {
@@ -558,6 +568,7 @@ const LETTERS: [[&[u8]; 5]; 5] = [
 ];
 
 fn big_title(s: &mut Screen, top: usize) {
+    let top = at_most_us(top, 4096);
     let width = 5 * 12 - 2;
     let left = if s.cols > width { (s.cols - width) / 2 } else { 0 };
     let mut l = 0;

@@ -10,13 +10,3 @@ rattle_binary(
     ],
 )
 
-# The same program, built without its proofs, to play and tune while the proofs are written.
-rattle_binary(
-    name = "akari_unproved",
-    o3 = True,
-    proved = False,
-    deps = [
-        "//core:akari_core",
-        "@rattle//library/std",
-    ],
-)
