@@ -60,6 +60,29 @@ ssh azureuser@$(terraform output -raw public_ip) '~/serve-game.sh ~/01-yokai-nig
 open "$(terraform output -raw game_url)"
 ```
 
+### Publishing a game for testers
+
+To share a game with anyone, give the VM a DNS name and open HTTPS to the world in
+`terraform.tfvars`, then put [Caddy](https://caddyserver.com) in front of ttyd. Caddy gets a
+Let's Encrypt certificate by itself, redirects HTTP to HTTPS and passes the websocket through;
+ttyd's own port stays closed to everyone but `allowed_ssh_cidr`.
+
+```hcl
+dns_label  = "akari"   # akari.<location>.cloudapp.azure.com
+public_web = true      # ports 80 and 443 open to the Internet
+```
+
+```bash
+terraform apply
+scp scripts/serve-https.sh azureuser@$(terraform output -raw public_ip):~/
+ssh azureuser@$(terraform output -raw public_ip) "~/serve-https.sh $(terraform output -raw fqdn)"
+open "$(terraform output -raw public_game_url)"
+```
+
+Each visitor gets a game of their own (ttyd starts one per connection, up to `--max-clients`).
+The game is down while the VM is stopped, so for testers set `auto_shutdown_time = null` or
+tell them the hours.
+
 ## Testing Rattle
 
 Once `~/rattle/rattle/build/rattle` is built, from `~/rattle/rattle`:

@@ -55,6 +55,18 @@ variable "web_port" {
   default     = 7681
 }
 
+variable "dns_label" {
+  description = "DNS label of the public IP: the VM is reached as <label>.<location>.cloudapp.azure.com. Null for none."
+  type        = string
+  default     = null
+}
+
+variable "public_web" {
+  description = "Open HTTP and HTTPS to everyone, to publish a game through Caddy (scripts/serve-https.sh)."
+  type        = bool
+  default     = false
+}
+
 variable "rattle_repo_url" {
   description = "Rattle repository to clone."
   type        = string

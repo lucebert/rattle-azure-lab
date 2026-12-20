@@ -7,3 +7,7 @@ allowed_ssh_cidr = "203.0.113.10/32" # your IP: curl -s ifconfig.me
 # vm_size             = "Standard_D16s_v5"
 # auto_bootstrap      = true
 # auto_shutdown_time  = "2300"   # null to disable
+
+# Publish a game: a DNS name, and HTTPS open to everyone (then run scripts/serve-https.sh)
+# dns_label           = "akari"    # akari.<location>.cloudapp.azure.com
+# public_web          = true

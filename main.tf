@@ -48,6 +48,23 @@ resource "azurerm_network_security_group" "this" {
     source_address_prefix      = var.allowed_ssh_cidr
     destination_address_prefix = "*"
   }
+
+  # HTTPS for everyone (and HTTP, for the certificate challenge and the redirect), when the
+  # game is published. Caddy on the VM proxies to ttyd, which stays closed to the world.
+  dynamic "security_rule" {
+    for_each = var.public_web ? [1] : []
+    content {
+      name                       = "allow-web-public"
+      priority                   = 120
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_ranges    = ["80", "443"]
+      source_address_prefix      = "Internet"
+      destination_address_prefix = "*"
+    }
+  }
 }
 
 resource "azurerm_public_ip" "this" {
@@ -56,6 +73,7 @@ resource "azurerm_public_ip" "this" {
   resource_group_name = azurerm_resource_group.this.name
   allocation_method   = "Static"
   sku                 = "Standard"
+  domain_name_label   = var.dns_label
   tags                = var.tags
 }
 
