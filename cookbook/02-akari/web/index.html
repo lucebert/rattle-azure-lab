@@ -437,10 +437,20 @@ function typesetWorld() {
     scene.shiftX = scene.shiftY = 0;
   }
   let top = rows, bottom = -1;
+  // When the game changes more than a budget sets (a wisp's glow, close up, repaints hundreds
+  // of large cells every tick), the budget grows, the rows are taken in turn from where the
+  // last frame stopped, so none waits forever, and the world is shown anyway after a moment:
+  // a picture a tick old in places is better than a picture that stops.
+  const now0 = performance.now();
+  const behind = world.pending ? now0 - world.pendingSince : 0;
+  const budget = Math.max(1, Math.min(behind > 40 ? 7 : 3.5, framePeriod * (behind > 40 ? 0.42 : 0.2)));
+  const was = world.pending;
   world.pending = false;
-  for (r = 0; r < rows; r++) {
+  const start = Math.min(rows, world.nextRow || 0);
+  for (let n = 0; n < rows; n++) {
+    r = (start + n) % rows;
     if (!scene.dirty[r]) continue;
-    if (performance.now() - started > Math.max(1, Math.min(3.5, framePeriod * 0.2))) { world.pending = true; break; }
+    if (performance.now() - started > budget) { world.pending = true; world.nextRow = r; break; }
     scene.dirty[r] = 0;
     const lo = Math.max(0, scene.lo[r]), hi = Math.min(cols - 1, scene.hi[r]);
     scene.lo[r] = cols; scene.hi[r] = -1;
@@ -515,7 +525,11 @@ function typesetWorld() {
     world.frontCtx.putImageData(world.front, 0, 0, lo * atlas.gw, r * atlas.gh, (hi - lo + 1) * atlas.gw, atlas.gh);
   }
   world.layerCam = [scene.camx, scene.camy];
-  if (world.pending || world.hold) return;
+  if (!world.pending) world.nextRow = 0;
+  if (world.pending && !was) world.pendingSince = now0;
+  if (world.hold) return;
+  if (world.pending && performance.now() - world.pendingSince < 90) return;
+  if (world.pending) world.pendingSince = performance.now();
   // Composed on the next frame, not this one: each frame does one or the other.
   world.compose = true;
 }
