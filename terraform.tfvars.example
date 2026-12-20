@@ -1,0 +1,9 @@
+# Copy this file to terraform.tfvars and fill it in.
+subscription_id  = "00000000-0000-0000-0000-000000000000"
+allowed_ssh_cidr = "203.0.113.10/32" # your IP: curl -s ifconfig.me
+
+# Optional
+# location            = "francecentral"
+# vm_size             = "Standard_D16s_v5"
+# auto_bootstrap      = true
+# auto_shutdown_time  = "2300"   # null to disable

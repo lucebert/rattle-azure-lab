@@ -1,0 +1,31 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - build-essential
+  - git
+  - curl
+  - ca-certificates
+  - tmux
+  - htop
+
+write_files:
+  - path: /home/${admin_username}/bootstrap-rattle.sh
+    owner: ${admin_username}:${admin_username}
+    permissions: "0755"
+    defer: true
+    content: |
+      ${indent(6, bootstrap_script)}
+
+runcmd:
+  # Bazelisk installed as "bazel", as required by the Rattle README
+  - curl -fsSL -o /usr/local/bin/bazel https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+  - chmod +x /usr/local/bin/bazel
+  # Rust (rustup) for the admin user
+  - su - ${admin_username} -c "curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal"
+  # Rattle repository
+  - su - ${admin_username} -c "git clone ${rattle_repo_url} ~/rattle"
+%{ if auto_bootstrap ~}
+  - su - ${admin_username} -c "tmux new-session -d -s bootstrap ~/bootstrap-rattle.sh"
+%{ endif ~}
+  - echo "cloud-init done" > /home/${admin_username}/CLOUD_INIT_DONE
