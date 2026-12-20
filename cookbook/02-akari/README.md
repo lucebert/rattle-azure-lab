@@ -62,8 +62,13 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
 - each solid thing is a dark painted shape with letters on it, chosen and colored from a
   palette per material, with contours where materials meet;
 - flat ground is a blurred painting under large, sparse glyphs fixed to the world;
-- figures are typeset apart, with glyphs about half a cell, shaded from their masks (rims
-  catch the moon, the lantern warms what is near it);
+- Mio is a body in 3D, like Cinder Vigil's keeper: rounded parts on a skeleton, posed every
+  frame (a walk cycle driven by the distance walked, so each foot is planted and passes the
+  other; a katana cut on `J` or a click, leaving a crescent of light), turned to face where
+  she walks, rasterized into cells with depth and normals, lit by the moon and her lantern,
+  with contours where one part passes in front of another; her hair, scarf and lantern hang
+  on ropes that the wind and her steps swing;
+- Kon is typeset from its drawings, shaded from the masks;
 - cloth hangs from a chain of springs: each row follows the one above, late, so it sways in
   gusts and trails when Mio walks or stops; the lantern swings on its pole;
 - what stands in front of a figure is drawn again over it, see-through: the game compares

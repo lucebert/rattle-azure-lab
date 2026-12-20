@@ -39,7 +39,7 @@
 <div id="caption"></div>
 <div id="hud" style="display:none">
   <span><b id="wisps">灯 0/5</b> wisps home</span>
-  <span><kbd>WASD</kbd>walk</span><span><kbd>SPACE</kbd>bell</span>
+  <span><kbd>WASD</kbd>walk</span><span><kbd>J</kbd>katana</span><span><kbd>SPACE</kbd>bell</span>
   <span><kbd>wheel</kbd><kbd>+</kbd><kbd>-</kbd>zoom</span>
 </div>
 <div id="veil">
@@ -556,10 +556,12 @@ const PAL = {
   q: [[30, 24, 20], [170, 140, 96], "/|\\"],
   a: [[120, 20, 24], [240, 60, 60], "=-"],
   d: [[40, 28, 30], [168, 126, 112], ".:;+jx"],
-  H: [[8, 10, 20], [96, 104, 140], ".:;i|lHN"],
+  H: [[12, 14, 28], [124, 132, 176], ".:;i|lHN"],
   G: [[6, 8, 20], [50, 56, 110], "|!"],
   F: [[70, 6, 10], [255, 92, 76], ".:;irsxzZS"],
   K: [[6, 6, 10], [96, 88, 120], ".:-=#"],
+  B: [[70, 80, 100], [245, 250, 255], "-=/|#"],
+  Y: [[120, 170, 255], [255, 255, 255], ".-~=*#"],
   j: [[20, 20, 40], [160, 160, 200], "x+#"],
   T: [[30, 80, 210], [200, 244, 255], "*~^"],
   r: [[170, 30, 40], [240, 60, 70], "~"],
@@ -629,7 +631,390 @@ function advanceChain(links, dt, t, vx) {
   }
 }
 
+// ---------------------------------------------------------------- Mio, in 3D
+// Like Cinder Vigil's keeper: a body of rounded parts on a skeleton, posed every frame (a
+// walk cycle driven by the distance walked, so feet never slide; a katana stroke), turned to
+// face where she walks, rasterized into cells with depth and normals, then set in glyphs
+// with the material palettes. Units: she stands about 112 tall, feet at the origin, y up,
+// z toward the viewer.
+const PITCH = Math.PI / 6, CP = Math.cos(PITCH), SP = Math.sin(PITCH);
+const MATS = "CHRtgowvdhFKjuBLxyakqsY";
+const MAT = {}; for (let i = 0; i < MATS.length; i++) MAT[MATS[i]] = i + 1;
+const mio = {
+  yaw: 0, yawSet: false, dist: 0, last: null, speed: 0, walk: 0, attack: -1, trail: [],
+  hair: rope(5, 5), scarfA: rope(7, 5.5), scarfB: rope(6, 5.5), lamp: rope(3, 5), hem: { x: 0, z: 0, vx: 0, vz: 0 },
+  buf: null, lampPx: null,
+};
+window.mioRig = mio;
+function rope(n, seg) { return { seg, p: Array.from({ length: n }, () => [0, 0, 0]), q: Array.from({ length: n }, () => [0, 0, 0]), init: false }; }
+
+function startSlash() {
+  if (mio.attack >= 0 && mio.attack < 0.36) return;
+  mio.attack = 0; mio.trail = [];
+  slashSound();
+}
+
+// Verlet: the root follows the body, the rest hangs, is blown, and trails behind as she moves.
+function swing(r, root, dt, t, move, wind, gravity) {
+  if (!r.init) { for (let i = 0; i < r.p.length; i++) { r.p[i] = [root[0], root[1] - i * r.seg, root[2]]; r.q[i] = r.p[i].slice(); } r.init = true; }
+  const steps = Math.max(1, Math.ceil(dt / 0.01)), h = dt / steps;
+  for (let s = 0; s < steps; s++) {
+    r.p[0] = root.slice(); r.q[0] = root.slice();
+    const gust = 0.6 + 0.5 * Math.sin(t * 0.83 + s * 0.01) * Math.sin(t * 0.31 + 1.3);
+    for (let i = 1; i < r.p.length; i++) {
+      const p = r.p[i], q = r.q[i];
+      const flutter = Math.sin(t * 7.3 - i * 0.9) * 18 * gust;
+      const ax = wind[0] * gust + flutter * 0.3, ay = -gravity + Math.sin(t * 5.1 - i) * 8 * gust, az = wind[2] * gust + flutter * 0.5;
+      const nx = p[0] + (p[0] - q[0]) * 0.96 - move[0] / steps + ax * h * h;
+      const ny = p[1] + (p[1] - q[1]) * 0.96 + ay * h * h;
+      const nz = p[2] + (p[2] - q[2]) * 0.96 - move[2] / steps + az * h * h;
+      r.q[i] = [p[0] - move[0] / steps, p[1], p[2] - move[2] / steps];
+      r.p[i] = [nx, ny, nz];
+    }
+    for (let it = 0; it < 3; it++) for (let i = 1; i < r.p.length; i++) {
+      const a = r.p[i - 1], b = r.p[i];
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz) || 1;
+      const k = r.seg / d;
+      r.p[i] = [a[0] + dx * k, a[1] + dy * k, a[2] + dz * k];
+      if (r.p[i][1] < 1) r.p[i][1] = 1;
+    }
+  }
+}
+
+// Two bones from `a` to `c`, lengths l1 and l2, the joint bent toward `bend`.
+function ik(a, c, l1, l2, bend) {
+  let dx = c[0] - a[0], dy = c[1] - a[1], dz = c[2] - a[2];
+  let L = Math.hypot(dx, dy, dz) || 1e-3;
+  const Lc = Math.min(L, (l1 + l2) * 0.999);
+  dx /= L; dy /= L; dz /= L;
+  const along = (l1 * l1 - l2 * l2 + Lc * Lc) / (2 * Lc), up = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const dot = bend[0] * dx + bend[1] * dy + bend[2] * dz;
+  let bx = bend[0] - dx * dot, by = bend[1] - dy * dot, bz = bend[2] - dz * dot;
+  const bl = Math.hypot(bx, by, bz) || 1; bx /= bl; by /= bl; bz /= bl;
+  return [a[0] + dx * along + bx * up, a[1] + dy * along + by * up, a[2] + dz * along + bz * up];
+}
+const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const lerp3 = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+
+// The raster: per cell, the nearest depth, its material and normal.
+function rasterFor(W, H) {
+  const b = mio.buf;
+  if (b && b.W === W && b.H === H) { b.depth.fill(-1e9); b.mat.fill(0); b.glow.fill(0); b.part.fill(0); return b; }
+  return (mio.buf = { W, H, depth: new Float32Array(W * H).fill(-1e9), mat: new Uint8Array(W * H), part: new Uint8Array(W * H),
+    nx: new Float32Array(W * H), ny: new Float32Array(W * H), nz: new Float32Array(W * H),
+    glow: new Float32Array(W * H), wy: new Float32Array(W * H) });
+}
+
+function drawMio(g, f, dt, t, cam, mask) {
+  const dpr = grid.dpr, cw = grid.cw, ch = grid.ch, atlas = grid.figAtlas;
+  const heightPx = 1.62 * scene.tw * (ch / 2) * dpr;
+  const k = heightPx / 98; // device pixels per unit
+  // Where she went since the last frame, on the ground, in units.
+  let mx = 0, mz = 0;
+  if (mio.last) {
+    const sx = (f.wx - mio.last[0]) * cw * dpr, sy = ((f.wy - mio.last[1]) / 2) * ch * dpr;
+    mx = sx / k; mz = (sy / k) / SP;
+    if (Math.hypot(mx, mz) > 60) { mx = 0; mz = 0; }
+  }
+  mio.last = [f.wx, f.wy];
+  const d = Math.hypot(mx, mz);
+  mio.dist += d;
+  mio.speed = mio.speed * 0.85 + (d / Math.max(dt, 1 / 240)) * 0.15;
+  mio.walk += ((mio.speed > 12 ? 1 : 0) - mio.walk) * Math.min(1, dt * 8);
+  if (d > 0.05 && mio.speed > 12) {
+    const want = Math.atan2(mz, mx);
+    if (!mio.yawSet) { mio.yaw = want; mio.yawSet = true; }
+    let dd = want - mio.yaw; while (dd > Math.PI) dd -= 2 * Math.PI; while (dd < -Math.PI) dd += 2 * Math.PI;
+    mio.yaw += dd * Math.min(1, dt * 12);
+  } else if (!mio.yawSet) { mio.yaw = f.mirror ? Math.PI * 0.85 : Math.PI * 0.15; mio.yawSet = true; }
+  if (mio.attack >= 0) { mio.attack += dt; if (mio.attack > 0.62) mio.attack = -1; }
+
+  // ------------------------------------------------ pose
+  const w = mio.walk, phase = (mio.dist / 18) * Math.PI;
+  const atk = mio.attack;
+  // The stroke: a beat to gather, a fast horizontal cut from her left to her right, a hold.
+  const cut = atk < 0 ? -1 : atk < 0.1 ? 0 : atk < 0.26 ? (atk - 0.1) / 0.16 : 1;
+  const ease3 = (u) => u < 0 ? 0 : u > 1 ? 1 : u * u * (3 - 2 * u);
+  const twist = atk < 0 ? 0 : atk < 0.1 ? -0.45 * (atk / 0.1) : atk < 0.26 ? -0.45 + 1.15 * ease3(cut) : 0.7 * (1 - ease3((atk - 0.36) / 0.26));
+  const yaw = mio.yaw, F = [Math.cos(yaw), 0, Math.sin(yaw)], S = [-Math.sin(yaw), 0, Math.cos(yaw)];
+  const ty = yaw + twist, TF = [Math.cos(ty), 0, Math.sin(ty)], TS = [-Math.sin(ty), 0, Math.cos(ty)];
+  const P = (fw, sd, y) => [F[0] * fw + S[0] * sd, y, F[2] * fw + S[2] * sd];
+  const T = (fw, sd, y) => [TF[0] * fw + TS[0] * sd, y, TF[2] * fw + TS[2] * sd];
+  const breathe = Math.sin(t * 2.1) * 0.6;
+  const bob = w * 1.6 * Math.cos(phase * 2) + breathe * 0.3 - (atk >= 0 && atk < 0.4 ? 3 : 0);
+  const lean = 3 * w + (atk >= 0 && atk < 0.4 ? 5 : 0);
+  const pelvis = P(0, 0, 48 + bob), chest = add(T(lean, 0, 0), [0, 66 + bob + breathe, 0]);
+  const neck = add(T(lean * 1.25, 0, 0), [0, 75 + bob + breathe, 0]);
+  const head = add(T(lean * 1.4 + 1.5, 0, 0), [0, 83 + bob + breathe, 0]);
+
+  // Legs: the swinging foot lifts and passes the planted one.
+  const legs = [1, -1].map((side) => {
+    const ph = phase + (side > 0 ? 0 : Math.PI);
+    const fwd = Math.sin(ph) * 10 * w + (atk >= 0 && atk < 0.45 && side > 0 ? 8 : 0);
+    const lift = Math.max(0, Math.cos(ph)) * 6 * w;
+    const hip = add(pelvis, P(0, side * 5, -2));
+    const ankle = P(fwd, side * 5.5, 3.5 + lift);
+    const knee = ik(hip, ankle, 21.5, 21.5, F);
+    return { side, hip, knee, ankle, toe: add(ankle, F, 6), heel: add(ankle, F, -2) };
+  });
+
+  // Arms: the left swings against the stride; the right rests on the hilt, or cuts.
+  const shoulder = (side) => add(chest, T(0, side * 9.5, 5));
+  const hilt = add(pelvis, P(8, -7, 6));
+  let blade = null, rh;
+  if (atk >= 0 && atk < 0.5) {
+    const beta = atk < 0.1 ? -2.1 : atk < 0.26 ? -2.1 + 3.9 * ease3(cut) : 1.8;
+    const bx = F[0] * Math.cos(beta) + S[0] * Math.sin(beta), bz = F[2] * Math.cos(beta) + S[2] * Math.sin(beta);
+    const tilt = atk < 0.26 ? 0.25 - 0.45 * ease3(cut) : -0.2;
+    const bd = [bx, tilt, bz]; const bl = Math.hypot(...bd); bd[0] /= bl; bd[1] /= bl; bd[2] /= bl;
+    rh = add(add(chest, [0, -5, 0]), bd, 15);
+    blade = { from: add(rh, bd, -6), to: add(rh, bd, 40), dir: bd };
+  } else {
+    rh = hilt;
+  }
+  const lswing = Math.sin(phase + Math.PI) * 9 * w;
+  const lh = atk >= 0 && atk < 0.45 ? add(pelvis, P(4, -9, 12)) : add(pelvis, P(lswing, -10.5, 2 + Math.abs(lswing) * 0.2));
+  const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
+    const sh = shoulder(side);
+    const elbow = ik(sh, hand, 14.5, 14, add(P(-0.6, side * 0.8, -0.4), [0, 0, 0]));
+    return { side, sh, elbow, hand };
+  });
+
+  // Cloth and hair: ropes hanging from the body, blown and trailing.
+  const move = [mx, 0, mz], wind = [-60 - 30 * Math.sin(t * 0.4), 0, -20];
+  swing(mio.hair, add(head, T(-5, 0, 3)), dt, t, move, wind, 120);
+  swing(mio.scarfA, add(neck, T(-4, 1.5, 0)), dt, t + 1, move, [wind[0] * 1.6, 0, wind[2]], 70);
+  swing(mio.scarfB, add(neck, T(-4, -1.5, -1)), dt, t + 2.3, move, [wind[0] * 1.3, 0, wind[2] * 1.4], 80);
+  const lampRoot = add(pelvis, P(3, 10.5, 3));
+  swing(mio.lamp, lampRoot, dt, t * 0.5, move, [wind[0] * 0.08, 0, 0], 400);
+  // The haori's hem lags behind the hips.
+  const hem = mio.hem;
+  hem.vx += (-60 * hem.x - 8 * hem.vx - mx / Math.max(dt, 1e-3) * 1.2 + wind[0] * 0.15) * dt;
+  hem.vz += (-60 * hem.z - 8 * hem.vz - mz / Math.max(dt, 1e-3) * 1.2) * dt;
+  hem.x += hem.vx * dt; hem.z += hem.vz * dt;
+  hem.x = Math.max(-9, Math.min(9, hem.x)); hem.z = Math.max(-9, Math.min(9, hem.z));
+
+  // ------------------------------------------------ raster
+  const gw = atlas.gw, gh = atlas.gh;
+  const W = Math.ceil((heightPx * 1.9) / gw), H = Math.ceil((heightPx * 1.3) / gh);
+  const b = rasterFor(W, H);
+  const ox = W * gw * 0.5, oy = H * gh - heightPx * 0.14; // the feet, in the raster's pixels
+  const proj = (p) => [ox + p[0] * k, oy + (-p[1] * CP + p[2] * SP) * k, (p[1] * SP + p[2] * CP) * k];
+  const put = (cx, cy, z, m, nx, ny, nz, wy, glow) => {
+    if (cx < 0 || cy < 0 || cx >= W || cy >= H) return;
+    const i = cy * W + cx;
+    if (z <= b.depth[i]) return;
+    b.depth[i] = z; b.mat[i] = m; b.part[i] = part; b.nx[i] = nx; b.ny[i] = ny; b.nz[i] = nz; b.wy[i] = wy; b.glow[i] = glow || 0;
+  };
+  const sphere = (p, r, m, glow) => {
+    const [px, py, pz] = proj(p), rp = r * k;
+    const c0 = Math.max(0, Math.floor((px - rp) / gw)), c1 = Math.min(W - 1, Math.floor((px + rp) / gw));
+    const r0 = Math.max(0, Math.floor((py - rp) / gh)), r1 = Math.min(H - 1, Math.floor((py + rp) / gh));
+    for (let cy = r0; cy <= r1; cy++) {
+      const dy = (cy + 0.5) * gh - py;
+      for (let cx = c0; cx <= c1; cx++) {
+        const dx = (cx + 0.5) * gw - px, d2 = dx * dx + dy * dy;
+        if (d2 > rp * rp) continue;
+        const dz = Math.sqrt(rp * rp - d2);
+        put(cx, cy, pz + dz, m, dx / rp, dy / rp, dz / rp, p[1], glow);
+      }
+    }
+  };
+  let part = 1;
+  const capsule = (a, c, ra, rc, m, glow) => {
+    part = (part % 250) + 1;
+    const len = Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+    const n = Math.max(1, Math.ceil(len / (Math.min(ra, rc) * 0.45)));
+    const id = part;
+    for (let i = 0; i <= n; i++) { part = id; sphere(lerp3(a, c, i / n), ra + (rc - ra) * (i / n), m, glow); }
+  };
+  const ropeDraw = (r, r0, r1, m) => { for (let i = 0; i + 1 < r.p.length; i++) capsule(r.p[i], r.p[i + 1], r0 + (r1 - r0) * i / r.p.length, r0 + (r1 - r0) * (i + 1) / r.p.length, m); };
+  const M = MAT;
+
+  // Back to front does not matter: depth decides.
+  ropeDraw(mio.scarfA, 2.2, 1.3, M.F); ropeDraw(mio.scarfB, 2, 1.2, M.F);
+  ropeDraw(mio.hair, 2.8, 1.3, M.h);
+  for (const L of legs) {
+    // Hakama over each leg, flaring to the hem; tabi and geta under it.
+    capsule(L.hip, L.knee, 5.6, 6.4, M.H);
+    capsule(L.knee, add(L.ankle, [0, 4, 0]), 6.4, 7.8, M.H);
+    capsule(L.heel, L.toe, 2.2, 2, M.t);
+    capsule(add(L.heel, [0, -2, 0]), add(L.toe, [0, -2, 0]), 1.4, 1.4, M.g);
+  }
+  // The haori: torso, and a short skirt lagging behind the hips.
+  capsule(pelvis, chest, 8.8, 10, M.C);
+  const skirt = add(pelvis, [hem.x * 0.7, -11, hem.z * 0.7]);
+  capsule(add(pelvis, [0, 1, 0]), skirt, 10, 11, M.C);
+  capsule(add(chest, T(3, 0, -1)), add(chest, T(3.6, 0, -10)), 5, 4.2, M.R); // red kimono at the chest
+  capsule(add(chest, T(7.6, 2, 3.5)), add(chest, T(8, -0.4, -8)), 0.8, 0.8, M.w); // collar
+  capsule(add(chest, T(7.6, -2, 3.5)), add(chest, T(8, 0.4, -8)), 0.8, 0.8, M.w);
+  capsule(add(pelvis, [0, 1.5, 0]), add(pelvis, [0, 6.5, 0]), 10.1, 10.3, M.o); // obi
+  capsule(shoulder(1), shoulder(-1), 4.6, 4.6, M.C);
+  for (const A of arms) {
+    capsule(A.sh, A.elbow, 4, 3.6, M.C);
+    capsule(A.elbow, A.hand, 3.6, 3, M.C);
+    // The wide sleeve hangs from the forearm.
+    const mid = lerp3(A.elbow, A.hand, 0.35);
+    capsule(mid, add(mid, [-mx * 2, -8, -mz * 2]), 4.6, 5.4, M.C);
+    sphere(A.hand, 2.5, M.d);
+  }
+  // The katana: scabbard through the obi on her left; the blade out when she cuts.
+  const mouth = add(pelvis, P(7, -8, 5)), tip = add(pelvis, P(-30, -10, -7));
+  capsule(mouth, tip, 1.4, 1.2, M.K);
+  if (blade) {
+    capsule(blade.from, rh, 1.3, 1.3, M.j);
+    sphere(rh, 2.1, M.u);
+    capsule(rh, blade.to, 0.9, 0.5, M.B, 0.6);
+  } else {
+    sphere(mouth, 2.1, M.u);
+    capsule(mouth, add(mouth, P(11, 1, 5)), 1.3, 1.2, M.j);
+  }
+  // Neck, scarf at the throat, head lost in shadow.
+  capsule(add(neck, [0, -3, 0]), head, 3, 3, M.v);
+  for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; sphere(add(neck, [Math.cos(a) * 4, -1, Math.sin(a) * 4]), 2.8, M.F); }
+  sphere(head, 6.5, M.v);
+  // The sugegasa: a wide cone, tilted down to the front, low over the face.
+  {
+    const R = 17, hh = 10.5, tilt = 0.18 + 0.05 * w;
+    const top = add(head, [0, 9.5, 0]);
+    const fw = [F[0] * Math.cos(tilt), -Math.sin(tilt), F[2] * Math.cos(tilt)];
+    const up = [F[0] * Math.sin(tilt), Math.cos(tilt), F[2] * Math.sin(tilt)];
+    const steps = Math.ceil((R * k) / Math.min(gw, gh) * 2.4);
+    for (let i = 0; i <= steps; i++) {
+      const rho = i / steps;
+      const ring = Math.max(6, Math.ceil(rho * steps * 6.5));
+      for (let j = 0; j < ring; j++) {
+        const a = (j / ring) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const lx = ca * rho * R, ly = -rho * hh, lz = sa * rho * R;
+        const p = [top[0] + fw[0] * lx + S[0] * lz + up[0] * ly, top[1] + fw[1] * lx + up[1] * ly, top[2] + fw[2] * lx + S[2] * lz + up[2] * ly];
+        const nl = [ca * hh, R, sa * hh], nn = Math.hypot(...nl);
+        const n = [(fw[0] * nl[0] + S[0] * nl[2] + up[0] * nl[1]) / nn, (fw[1] * nl[0] + up[1] * nl[1]) / nn, (fw[2] * nl[0] + S[2] * nl[2] + up[2] * nl[1]) / nn];
+        const [px, py, pz] = proj(p);
+        const spoke = ((a / (Math.PI * 2)) * 24) % 1 < 0.16;
+        const m = rho > 0.93 ? M.q : spoke && rho > 0.15 ? M.q : M.k;
+        put(Math.floor(px / gw), Math.floor(py / gh), pz + 0.5, m, n[0], -(n[1] * CP - n[2] * SP), n[1] * SP + n[2] * CP, p[1]);
+      }
+    }
+  }
+  // The lantern at her hip on its cord, glowing.
+  const lp = mio.lamp.p, lampC = add(lp[lp.length - 1], [0, -6, 0]);
+  ropeDraw(mio.lamp, 0.5, 0.5, M.x);
+  capsule(add(lampC, [0, -2, 0]), add(lampC, [0, 2, 0]), 4, 4, M.L, 1);
+  capsule(add(lampC, [0, 5.6, 0]), add(lampC, [0, 6, 0]), 2.8, 2.8, M.x);
+  capsule(add(lampC, [0, -6, 0]), add(lampC, [0, -5.6, 0]), 2.8, 2.8, M.x);
+  // The cut leaves a trail of light, drawn over her.
+  if (blade && atk < 0.34) mio.trail.push([add(rh, blade.dir, 14), blade.to]);
+  if (atk < 0 || atk > 0.5) mio.trail = [];
+  const trailCells = [];
+  // A crescent: the band swept between the middle of the blade and its tip, brightest at
+  // the edge and the newest end.
+  for (let i = 1; i < mio.trail.length; i++) {
+    const [a0, a1] = mio.trail[i - 1].map(proj), [c0, c1] = mio.trail[i].map(proj);
+    const span = Math.max(Math.hypot(a1[0] - a0[0], a1[1] - a0[1]), Math.hypot(c1[0] - c0[0], c1[1] - c0[1]));
+    const n = Math.ceil(Math.max(Math.hypot(c1[0] - a1[0], c1[1] - a1[1]), 1) / Math.min(gw, gh) * 1.4) + 1;
+    const m = Math.ceil(span / Math.min(gw, gh) * 1.4) + 1;
+    for (let j = 0; j <= n; j++) {
+      const u = j / n;
+      const p0 = [a0[0] + (c0[0] - a0[0]) * u, a0[1] + (c0[1] - a0[1]) * u], p1 = [a1[0] + (c1[0] - a1[0]) * u, a1[1] + (c1[1] - a1[1]) * u];
+      const age = (i - 1 + u) / mio.trail.length;
+      for (let q = 0; q <= m; q++) {
+        const v = q / m;
+        trailCells.push([Math.floor((p0[0] + (p1[0] - p0[0]) * v) / gw), Math.floor((p0[1] + (p1[1] - p0[1]) * v) / gh), age * (0.25 + 0.75 * v * v)]);
+      }
+    }
+  }
+
+  // ------------------------------------------------ glyphs
+  const iw = W * gw, ih = H * gh;
+  if (!b.cache || b.cache.width !== iw || b.cache.height !== ih) {
+    b.cache = document.createElement("canvas"); b.cache.width = iw; b.cache.height = ih;
+    b.cacheCtx = b.cache.getContext("2d"); b.img = b.cacheCtx.createImageData(iw, ih); b.px = new Uint32Array(b.img.data.buffer);
+  }
+  const px = b.px;
+  const lampS = proj(lampC);
+  const Lx = -0.55, Ly = -0.62, Lz = 0.56; // the moon, up and to the left
+  const trailAt = new Map();
+  for (const [cx, cy, a] of trailCells) if (cx >= 0 && cy >= 0 && cx < W && cy < H) trailAt.set(cy * W + cx, Math.max(trailAt.get(cy * W + cx) || 0, a * (1 - Math.max(0, atk - 0.26) / 0.24)));
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const i = r * W + c, m = b.mat[i];
+    const tr = trailAt.get(i) || 0;
+    if (!m && tr <= 0.05) { setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0); continue; }
+    let key, s;
+    if (tr > 0.05 && (!m || (b.mat[i] !== MAT.B && tr > 0.5))) { key = "Y"; s = tr; }
+    else {
+      key = MATS[m - 1];
+      const nx = b.nx[i], ny = b.ny[i], nz = b.nz[i];
+      const diff = Math.max(0, nx * Lx + ny * Ly + nz * Lz);
+      const rim = Math.pow(1 - Math.max(0, nz), 3) * Math.max(0, -nx * 0.7 - ny * 0.5 + 0.2) * 0.9;
+      // A contour where a nearer part passes in front of this one.
+      const z = b.depth[i];
+      const pi = b.part[i];
+      const near = (j) => j >= 0 && j < W * H && b.mat[j] && (b.depth[j] - z > 3 * k || (b.part[j] !== pi && b.mat[j] !== b.mat[i] && b.depth[j] > z));
+      const edge = near(i - 1) || near(i + 1) || near(i - W) || near(i + W);
+      const lampD = Math.hypot((c + 0.5) * gw - lampS[0], (r + 0.5) * gh - lampS[1]) / k;
+      const warm = Math.max(0, 1 - lampD / 34);
+      s = 0.1 + diff * 0.62 + rim + warm * 0.38 - (b.wy[i] < 12 ? 0.08 : 0);
+      if (edge) s *= 0.62;
+      if (b.glow[i]) s = Math.max(s, 0.55 + 0.4 * (1 - Math.min(1, Math.hypot(nx, ny))) + (key === "L" ? 0.05 * Math.sin(t * 13) : 0));
+      if (key === "B") s = Math.max(s, 0.45 + rim);
+      s = Math.max(0, Math.min(1, s));
+      b.warmNow = warm;
+    }
+    const pal = PAL[key] || PAL.C;
+    const nse = (hash(c * 7, r * 13) & 255) / 255;
+    const ss = Math.max(0, Math.min(1, s + (nse - 0.5) * 0.1));
+    const lo = pal[0], hi = pal[1];
+    const cr = lo[0] + (hi[0] - lo[0]) * ss, cg = lo[1] + (hi[1] - lo[1]) * ss, cb = lo[2] + (hi[2] - lo[2]) * ss;
+    const warm = key === "Y" ? 0 : (b.warmNow || 0) * 0.5;
+    const fr = Math.min(255, cr + warm * 70), fg = Math.min(255, cg + warm * 40), fb = Math.min(255, cb + warm * 5);
+    const letters = pal[2];
+    const glyph = letters[Math.min(letters.length - 1, Math.floor(Math.sqrt(ss) * letters.length))];
+    const base = key === "Y" ? 0 : 0.2 + ss * 0.12;
+    setCell(px, iw, atlas, c, r, glyph, fr | 0, fg | 0, fb | 0, cr * base | 0, cg * base | 0, cb * base | 0, key === "Y" ? 0 : 1);
+  }
+  b.cacheCtx.putImageData(b.img, 0, 0);
+  const X = (f.wx - cam.camx - MARGIN_X) * cw * dpr, Y = ((f.wy - cam.camy) / 2 - MARGIN_Y) * ch * dpr;
+  const left = Math.round(X - ox), top = Math.round(Y - oy);
+  g.save();
+  g.translate(X, Y); g.scale(heightPx * 0.3, heightPx * 0.06);
+  const shd = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+  shd.addColorStop(0, "rgba(1,2,6,0.7)"); shd.addColorStop(1, "rgba(1,2,6,0)");
+  g.fillStyle = shd; g.fillRect(-1, -1, 2, 2);
+  g.restore();
+  g.drawImage(b.cache, left, top);
+  if (mask) mask.drawImage(b.cache, left, top);
+  // The lantern's glow, and where it is for the pool of light on the ground.
+  const lx = left + lampS[0], ly = top + lampS[1], rad = heightPx * 0.7;
+  mio.lampPx = [lx, ly, Y];
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  const gl = g.createRadialGradient(lx, ly, 0, lx, ly, rad);
+  gl.addColorStop(0, "rgba(255,170,80,0.25)"); gl.addColorStop(0.4, "rgba(255,120,40,0.07)"); gl.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = gl; g.fillRect(lx - rad, ly - rad, rad * 2, rad * 2);
+  if (blade && atk < 0.4) {
+    const bt = proj(blade.to), bh = proj(rh);
+    g.strokeStyle = `rgba(200,225,255,${0.25 * (1 - atk / 0.4)})`; g.lineWidth = 2 * dpr;
+    g.beginPath(); g.moveTo(left + bh[0], top + bh[1]); g.lineTo(left + bt[0], top + bt[1]); g.stroke();
+  }
+  g.restore();
+}
+
+// A blade through the air: a band of noise sweeping down in pitch.
+function slashSound() {
+  if (!ac) return;
+  const n = ac.createBufferSource(); n.buffer = noiseBuffer(0.4);
+  const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 2.5;
+  const now = ac.currentTime;
+  bp.frequency.setValueAtTime(5200, now); bp.frequency.exponentialRampToValueAtTime(700, now + 0.28);
+  const gn = ac.createGain(); gn.gain.setValueAtTime(0.0001, now);
+  gn.gain.exponentialRampToValueAtTime(0.35, now + 0.06); gn.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+  n.connect(bp); bp.connect(gn); gn.connect(master); if (verb) gn.connect(verb);
+  n.start(now); n.stop(now + 0.4);
+}
+
 function drawFigure(g, f, dt, t, cam, mask) {
+  if (f.who === 0) return drawMio(g, f, dt, t, cam, mask);
   const st = actors[f.who];
   // The walk cycle follows the distance walked, so feet don't slide.
   const moved = st.last === null ? 0 : Math.hypot(f.wx - st.last[0], (f.wy - st.last[1]) * 2);
@@ -752,12 +1137,14 @@ function drawFigure(g, f, dt, t, cam, mask) {
 
 // Mio's lantern lights the ground around her: a warm, flickering pool, flattened like the
 // ground seen from above, as wide as the game says the lantern reaches.
+function rigLamp() { return window.mioRig && window.mioRig.lampPx; }
 function lanternLight(g, view, t) {
   const mio = view.figs.find((f) => f.who === 0);
   if (!mio || !scene.reach) return;
   const dpr = grid.dpr, cw = grid.cw, ch = grid.ch;
-  const X = (mio.wx - view.camx - MARGIN_X) * cw * dpr + (mio.mirror ? -1 : 1) * scene.tw * 0.35 * cw * dpr;
-  const Y = ((mio.wy - view.camy) / 2 - MARGIN_Y) * ch * dpr;
+  let X = (mio.wx - view.camx - MARGIN_X) * cw * dpr + (mio.mirror ? -1 : 1) * scene.tw * 0.35 * cw * dpr;
+  let Y = ((mio.wy - view.camy) / 2 - MARGIN_Y) * ch * dpr;
+  if (rigLamp()) { X = rigLamp()[0]; Y = rigLamp()[2]; }
   const voxels = scene.reach / 16;
   const rx = voxels * scene.tw * 0.75 * cw * dpr;
   const flicker = 0.9 + 0.06 * Math.sin(t * 13.1) + 0.04 * Math.sin(t * 29.7 + 1);
@@ -885,12 +1272,14 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "Enter") send("0", "\r");
   else if (e.key === "e" || e.key === "E") send("0", "e");
   else if (e.key === "x" || e.key === "X") send("0", "x");
+  else if (e.key === "j" || e.key === "J" || e.key === "k" || e.key === "K") startSlash();
   else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") zoomBy(1);
   else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") zoomBy(-1);
   else return;
   e.preventDefault();
 });
 window.addEventListener("keyup", (e) => { if (held.delete(e.code)) sendPad(); });
+canvas.addEventListener("mousedown", (e) => { if (e.button === 0) startSlash(); });
 let wheelAt = 0;
 window.addEventListener("wheel", (e) => {
   e.preventDefault();
