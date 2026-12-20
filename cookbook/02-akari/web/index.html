@@ -302,7 +302,20 @@ const ctx = canvas.getContext("2d", { alpha: false });
 // Zoom scales the cells. Up close the game draws voxels 32 pixels wide; far away, 16.
 const ZOOM = [0.55, 0.7, 0.85, 1, 1.2, 1.45, 1.75, 2.1];
 const MARGIN_X = 6, MARGIN_Y = 4;
-const grid = { zoom: 3, zoomIndex: 6, cw: 4, ch: 7, cols: 0, rows: 0, w: 0, h: 0, dpr: 1, atlas: null, figAtlas: null };
+const TW = [4, 6, 8, 12, 16, 24, 32]; // the game's voxel widths, by zoom index
+// Mio stands about 132 * zoom CSS pixels tall. The first time, pick the zoom where she fills
+// about three tenths of the window's height; after that, the zoom last chosen.
+function initialZoom() {
+  try {
+    const saved = localStorage.getItem("akari.zoom");
+    if (saved !== null && +saved >= 0 && +saved < ZOOM.length) return +saved;
+  } catch (e) { /* no storage: fall through */ }
+  const want = (0.3 * window.innerHeight) / 132;
+  let best = 0;
+  for (let i = 1; i < ZOOM.length; i++) if (Math.abs(ZOOM[i] - want) < Math.abs(ZOOM[best] - want)) best = i;
+  return best;
+}
+const grid = { zoom: initialZoom(), zoomIndex: 6, cw: 4, ch: 7, cols: 0, rows: 0, w: 0, h: 0, dpr: 1, atlas: null, figAtlas: null };
 
 function layout() {
   const z = ZOOM[grid.zoom];
@@ -736,16 +749,15 @@ function poseMio(dt, t, mx, mz) {
   // under her, so she flies between strides.
   const legs = [1, -1].map((side) => {
     const ph = cyc * 2 * Math.PI + (side > 0 ? 0 : Math.PI);
-    // A short reach to and fro (the stride's length comes from the flight between), and a
-    // big lift: running reads by the knees and heels going up, not by the feet spreading.
-    let fwd = Math.sin(ph) * 15 * w;
+    // A skimming run: a long, low reach to and fro, the feet kept close to the ground.
+    let fwd = Math.sin(ph) * 20 * w;
     // u = 0 when the foot is under her, moving back. It is on the ground for |u| < 0.75 only;
     // the rest of the cycle it flies: it pushes off behind, the heel comes up high as it
     // passes under her again, then the leg reaches forward and comes down.
     let u = ((ph - Math.PI) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
     const CONTACT = 0.75;
     const air = Math.abs(u) < CONTACT ? -1 : ((u - CONTACT + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI - 2 * CONTACT);
-    const lift = air < 0 ? 0 : Math.sin(Math.PI * air) * 19 * w;
+    const lift = air < 0 ? 0 : Math.sin(Math.PI * air) * 7 * w;
     const toe = air < 0 ? 0 : (air < 0.5 ? 0.9 : -0.5) * Math.sin(Math.PI * air) * w;
     if (side > 0) fwd += lunge * 9;
     return { side, p: ph, fwd, lift, toe };
@@ -1115,6 +1127,7 @@ function drawMio(g, f, dt, t, cam, mask) {
   g.fillStyle = shd; g.fillRect(-1, -1, 2, 2);
   g.restore();
   g.drawImage(b.cache, left, top);
+  mio.screen = [X, Y - heightPx * 0.35];
   if (mask) { mask.drawImage(b.cache, left, top); holdFigure(left, top, b.cache.width, b.cache.height); }
   // The lantern's glow, and where it is for the pool of light on the ground.
   const lx = left + lampS[0], ly = top + lampS[1], rad = heightPx * 0.6;
@@ -1352,11 +1365,20 @@ function draw(now) {
   requestAnimationFrame(draw);
   const t = now / 1000, dt = Math.min(0.05, lastT ? t - lastT : 1 / 60);
   lastT = t;
-  if (scene.fresh) { scene.fresh = false; typesetWorld(); }
+  const fx = zoomFx;
+  if (fx.active && fx.waiting && scene.fresh && scene.cols === grid.cols && scene.rows === grid.rows && scene.tw === TW[grid.zoomIndex]) fx.waiting = false;
+  // If the game is slow to answer (it is busy, or the frame was lost), stop waiting for it.
+  if (fx.active && fx.waiting && now - fx.since > 400) { fx.waiting = false; markAll(); scene.fresh = true; }
+  if (scene.fresh && !fx.waiting) { scene.fresh = false; typesetWorld(); }
+  if (fx.active) {
+    fx.vc += (fx.target - fx.vc) * (1 - Math.exp(-dt / 0.09));
+    if (!fx.waiting && Math.abs(fx.vc - fx.target) < fx.target * 0.004) fx.active = false;
+  }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#05090c";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const view = moment(now);
+  const view = fx.active && fx.waiting ? null : moment(now);
+  if (fx.active && fx.waiting) scaledAbout(ctx, fx.snap, fx.vc / fx.snapCell, fx.snapAt);
   if (view) {
     ease(view, dt);
     // The world layer was set at the latest camera; slide it to the camera of this moment.
@@ -1385,6 +1407,16 @@ function draw(now) {
       }
       if (rw > 0 && rh > 0) mk.clearRect(x0, y0, rw, rh);
     }
+    if (fx.active) {
+      // The new frame, at the size shown; the old picture under it fills the edges.
+      const tmp = fx.tmp;
+      if (tmp.width !== canvas.width || tmp.height !== canvas.height) { tmp.width = canvas.width; tmp.height = canvas.height; }
+      const tg = tmp.getContext("2d");
+      tg.drawImage(canvas, 0, 0);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      scaledAbout(ctx, fx.snap, fx.vc / fx.snapCell, fx.snapAt);
+      scaledAbout(ctx, tmp, fx.vc / fx.target, mio.screen || [canvas.width / 2, canvas.height / 2]);
+    }
   }
   const W = canvas.width, H = canvas.height;
   if (!vignette || vignette.width !== W || vignette.height !== H) {
@@ -1408,9 +1440,28 @@ const DIRS = { KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4
 const held = new Set();
 function padByte() { let bits = 0; for (const code of held) bits |= DIRS[code] || 0; return 0x80 | bits; }
 function sendPad() { send("0", new Uint8Array([padByte()])); }
+// A zoom is animated: what is on screen is kept and scaled around Mio, toward the new size,
+// until the game's frame at the new zoom arrives; that frame is then scaled the same way
+// (from the size shown back to its own), so the picture never jumps.
+const zoomFx = { snap: document.createElement("canvas"), tmp: document.createElement("canvas"),
+  active: false, waiting: false, vc: 0, target: 0, snapCell: 0, snapAt: [0, 0] };
 function zoomBy(d) {
   const z = Math.max(0, Math.min(ZOOM.length - 1, grid.zoom + d));
-  if (z !== grid.zoom) { grid.zoom = z; layout(); }
+  if (z === grid.zoom) return;
+  const snap = zoomFx.snap;
+  snap.width = canvas.width; snap.height = canvas.height;
+  snap.getContext("2d").drawImage(canvas, 0, 0);
+  zoomFx.snapCell = zoomFx.active ? zoomFx.vc : grid.ch;
+  zoomFx.vc = zoomFx.snapCell;
+  zoomFx.snapAt = mio.screen ? mio.screen.slice() : [canvas.width / 2, canvas.height / 2];
+  grid.zoom = z;
+  try { localStorage.setItem("akari.zoom", String(z)); } catch (e) { /* no storage */ }
+  layout();
+  zoomFx.target = grid.ch; zoomFx.active = true; zoomFx.waiting = true; zoomFx.since = performance.now();
+}
+// Draws `src` scaled by `k` around the point `at` (which stays where it is).
+function scaledAbout(g, src, k, at) {
+  g.drawImage(src, at[0] - at[0] * k, at[1] - at[1] * k, src.width * k, src.height * k);
 }
 setInterval(() => { if (held.size) sendPad(); }, 50);
 window.addEventListener("blur", () => { held.clear(); sendPad(); });

@@ -296,7 +296,9 @@ fn main() {
     let mut caption: Vec<u8> = Vec::new();
     while !quit {
         let start = now_nanos();
-        if g.time % 8 == 0 {
+        // Every tick: a zoom on the canvas page resizes the terminal, and the page waits for
+        // the first frame at the new size.
+        {
             if let Some((c, r)) = terminal_size() {
                 let (c, r) = (akari_core::num::at_most_us(c, ascii::MAX_COLS), akari_core::num::at_most_us(r, ascii::MAX_ROWS));
                 if c != cols || r != rows {
