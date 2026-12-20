@@ -216,7 +216,7 @@ function feed(chunk) {
       // toward when it came, so the motion between them is even.
       const came = performance.now(), prev = keys.length ? keys[keys.length - 1].t : -1e9;
       const due = prev + TICK, at = Math.abs(came - due) > 250 ? came : due + (came - due) * 0.1;
-      keys.push({ t: at, camx: scene.camx, camy: scene.camy,
+      keys.push({ t: at, tw: scene.tw, camx: scene.camx, camy: scene.camy,
         figs: list.map((f) => ({ id: f.id, who: f.id >= 3 ? 1 : 0, mirror: f.mirror, wx: f.x + scene.camx, wy: f.y + scene.camy })) });
       if (keys.length > 4) keys.shift();
       i += 4 + n * 10;
@@ -1382,8 +1382,20 @@ function lanternLight(g, view, t) {
 
 // ---------------------------------------------------------------- the frame
 // The camera and figures at `now - DELAY`, between the keyframes around that moment.
-function moment(now) {
+// `tw`: the zoom to give the moment in (a zoom being animated still draws the old one, while
+// the game already sends frames at the new one): positions scale with the voxel width.
+function moment(now, tw) {
   if (!keys.length) return null;
+  if (tw && keys.some((k) => k.tw !== tw)) {
+    const saved = keys.splice(0);
+    for (const k of saved) {
+      const r = tw / (k.tw || tw);
+      keys.push({ t: k.t, tw, camx: k.camx * r, camy: k.camy * r, figs: k.figs.map((f) => ({ ...f, wx: f.wx * r, wy: f.wy * r })) });
+    }
+    const v = moment(now);
+    keys.splice(0, keys.length, ...saved);
+    return v;
+  }
   const at = now - DELAY;
   let a = keys[0], b = keys[0];
   for (let k = 0; k < keys.length; k++) {
@@ -1431,8 +1443,10 @@ function ease(view, dt) {
     const ty = m.wy - 2 * (canvas.height / grid.dpr * 0.6 / grid.ch + MARGIN_Y);
     if (!eye.set || Math.abs(tx - eye.x) > scene.tw * 4 || Math.abs(ty - eye.y) > scene.tw * 4) { eye.x = tx; eye.y = ty; eye.set = true; }
     else { const k = 1 - Math.exp(-dt / 0.035); eye.x += (tx - eye.x) * k; eye.y += (ty - eye.y) * k; }
-    eye.x = Math.max(view.camx - MARGIN_X, Math.min(view.camx + MARGIN_X, eye.x));
-    eye.y = Math.max(view.camy - MARGIN_Y * 2, Math.min(view.camy + MARGIN_Y * 2, eye.y));
+    // Within the margin of the world layer as it was composed.
+    const base = world.cam || [view.camx, view.camy];
+    eye.x = Math.max(base[0] - MARGIN_X, Math.min(base[0] + MARGIN_X, eye.x));
+    eye.y = Math.max(base[1] - MARGIN_Y * 2, Math.min(base[1] + MARGIN_Y * 2, eye.y));
     view.camx = eye.x; view.camy = eye.y;
     return;
   }
@@ -1507,17 +1521,20 @@ function draw(now) {
   if (fx.active && fx.waiting && !fx.setting && now - fx.since > 400) { markAll(); scene.fresh = true; fx.setting = true; }
   if ((scene.fresh || world.pending) && (!fx.waiting || fx.setting)) {
     scene.fresh = false; typesetWorld();
-    if (fx.setting && !world.pending) { fx.waiting = false; fx.setting = false; }
+    if (fx.setting && !world.pending) { fx.waiting = false; fx.setting = false; eye.set = false; }
   }
   if (fx.active) {
-    fx.vc += (fx.target - fx.vc) * (1 - Math.exp(-dt / 0.09));
+    fx.vc += (fx.target - fx.vc) * (1 - Math.exp(-dt / 0.11));
     if (!fx.waiting && Math.abs(fx.vc - fx.target) < fx.target * 0.004) fx.active = false;
   }
+  // While the new zoom is being made, the old one goes on being drawn, alive (Mio moves, the
+  // figures walk), then scaled toward the new size: the picture never stops.
+  const old = fx.waiting && fx.gridA;
+  if (old) swapGrid(fx.gridA);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = "#05090c";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const view = fx.active && fx.waiting ? null : moment(now);
-  if (fx.active && fx.waiting) scaledAbout(ctx, fx.snap, fx.vc / fx.snapCell, fx.snapAt);
+  const view = moment(now, scene.tw);
   if (view) {
     ease(view, dt);
     // The world layer was set at the latest camera; slide it to the camera of this moment.
@@ -1535,7 +1552,7 @@ function draw(now) {
     // What stands in front of a figure is drawn again over it, see-through, only where it
     // covers her: cut the front layer to the silhouettes, then lay it on.
     // Only the box around the figures is touched: the rest of the screen costs nothing.
-    if (figRect) {
+    if (figRect && !old) {
       const x0 = Math.max(0, Math.floor(figRect.x0)), y0 = Math.max(0, Math.floor(figRect.y0));
       const x1 = Math.min(canvas.width, Math.ceil(figRect.x1)), y1 = Math.min(canvas.height, Math.ceil(figRect.y1));
       const rw = x1 - x0, rh = y1 - y0;
@@ -1548,19 +1565,37 @@ function draw(now) {
         ctx.drawImage(mk.canvas, x0, y0, rw, rh, x0, y0, rw, rh);
         ctx.globalAlpha = 1;
       }
-      if (rw > 0 && rh > 0) mk.clearRect(x0, y0, rw, rh);
     }
+    if (figRect && old) { mk.clearRect(0, 0, mk.canvas.width, mk.canvas.height); figRect = null; }
     if (fx.active) {
-      // The new frame, at the size shown; the old picture under it fills the edges.
-      const tmp = fx.tmp;
+      // The picture, scaled about Mio's feet (they stay put at every zoom) to the size shown.
+      // Zooming out, the edges it leaves are filled with the same picture, blurred and larger.
+      const tmp = fx.tmp, k = fx.vc / grid.ch;
       if (tmp.width !== canvas.width || tmp.height !== canvas.height) { tmp.width = canvas.width; tmp.height = canvas.height; }
       const tg = tmp.getContext("2d");
       tg.drawImage(canvas, 0, 0);
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      scaledAbout(ctx, fx.snap, fx.vc / fx.snapCell, fx.snapAt);
-      scaledAbout(ctx, tmp, fx.vc / fx.target, mio.feet || [canvas.width / 2, canvas.height / 2]);
+      const at = mio.feet || [canvas.width / 2, canvas.height / 2];
+      if (k < 0.999) {
+        const bl = fx.blur;
+        const bw = Math.max(1, canvas.width >> 4), bh = Math.max(1, canvas.height >> 4);
+        if (bl.width !== bw || bl.height !== bh) { bl.width = bw; bl.height = bh; }
+        bl.getContext("2d").drawImage(tmp, 0, 0, bw, bh);
+        ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = 0.85;
+        ctx.drawImage(bl, 0, 0, canvas.width, canvas.height);
+        ctx.globalAlpha = 1;
+        // The sharp picture fades out at its border, into the blurred one: no frame shows.
+        const fe = featherMask(canvas.width, canvas.height);
+        tg.globalCompositeOperation = "destination-in";
+        tg.drawImage(fe, 0, 0);
+        tg.globalCompositeOperation = "source-over";
+      } else {
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      scaledAbout(ctx, tmp, k, at);
     }
   }
+  if (old) swapGrid(fx.gridB);
   drawPetals(ctx, view, dt, t);
   const W = canvas.width, H = canvas.height;
   if (!vignette || vignette.width !== W || vignette.height !== H) {
@@ -1587,22 +1622,50 @@ function sendPad() { send("0", new Uint8Array([padByte()])); }
 // A zoom is animated: what is on screen is kept and scaled around Mio, toward the new size,
 // until the game's frame at the new zoom arrives; that frame is then scaled the same way
 // (from the size shown back to its own), so the picture never jumps.
-const zoomFx = { snap: document.createElement("canvas"), tmp: document.createElement("canvas"),
+const zoomFx = { snap: document.createElement("canvas"), tmp: document.createElement("canvas"), blur: document.createElement("canvas"),
   active: false, waiting: false, vc: 0, target: 0, snapCell: 0, snapAt: [0, 0] };
+// What drawing reads of the grid and the scene: kept for the zoom still shown while the next
+// one is made.
+const GRID_KEYS = ["cw", "ch", "dpr", "zoom", "zoomIndex", "atlas", "figAtlas", "cols", "rows"];
+function gridState() {
+  const s = { tw: scene.tw, cam: world.cam, layerCam: world.layerCam };
+  for (const k of GRID_KEYS) s[k] = grid[k];
+  return s;
+}
+function swapGrid(s) {
+  for (const k of GRID_KEYS) grid[k] = s[k];
+  scene.tw = s.tw; world.cam = s.cam; world.layerCam = s.layerCam;
+}
 function zoomBy(d) {
   const z = Math.max(0, Math.min(ZOOM.length - 1, grid.zoom + d));
   if (z === grid.zoom) return;
-  const snap = zoomFx.snap;
-  snap.width = canvas.width; snap.height = canvas.height;
-  snap.getContext("2d").drawImage(canvas, 0, 0);
-  zoomFx.snapCell = zoomFx.active ? zoomFx.vc : grid.ch;
-  zoomFx.vc = zoomFx.snapCell;
-  zoomFx.snapAt = mio.feet ? mio.feet.slice() : [canvas.width / 2, canvas.height / 2];
+  // The zoom shown stays the one drawn until the next is whole, however many steps are taken.
+  if (!zoomFx.waiting) { zoomFx.gridA = gridState(); zoomFx.vc = zoomFx.active ? zoomFx.vc : grid.ch; }
   grid.zoom = z;
   try { localStorage.setItem("akari.zoom", String(z)); } catch (e) { /* no storage */ }
+  const keep = zoomFx.gridA;
   layout();
+  zoomFx.gridB = gridState();
+  zoomFx.gridB.tw = TW[grid.zoomIndex]; zoomFx.gridB.cam = zoomFx.gridB.layerCam = null;
+  // Until its frame is whole, the new zoom is not drawn: what the scene holds is the old one's.
+  scene.tw = keep.tw; world.cam = keep.cam; world.layerCam = keep.layerCam;
   zoomFx.target = grid.ch; zoomFx.active = true; zoomFx.waiting = true; zoomFx.setting = false; zoomFx.since = performance.now();
-  eye.set = false; world.cam = world.layerCam = null;
+}
+// Opaque inside, fading to clear over the outer 7% of each side.
+let feather = null;
+function featherMask(w, h) {
+  if (feather && feather.width === w && feather.height === h) return feather;
+  feather = document.createElement("canvas"); feather.width = w; feather.height = h;
+  const g = feather.getContext("2d");
+  const fx = Math.round(w * 0.07), fy = Math.round(h * 0.07);
+  const ramp = (x0, y0, x1, y1) => { const l = g.createLinearGradient(x0, y0, x1, y1); l.addColorStop(0, "rgba(0,0,0,0)"); l.addColorStop(1, "rgba(0,0,0,1)"); return l; };
+  g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
+  g.globalCompositeOperation = "destination-in";
+  g.fillStyle = ramp(0, 0, fx, 0); g.fillRect(0, 0, w, h);
+  g.fillStyle = ramp(w, 0, w - fx, 0); g.fillRect(0, 0, w, h);
+  g.fillStyle = ramp(0, 0, 0, fy); g.fillRect(0, 0, w, h);
+  g.fillStyle = ramp(0, h, 0, h - fy); g.fillRect(0, 0, w, h);
+  return feather;
 }
 // Draws `src` scaled by `k` around the point `at` (which stays where it is).
 function scaledAbout(g, src, k, at) {
