@@ -31,11 +31,13 @@ pub const FLOAT: u8 = 19;
 pub const REED: u8 = 20;
 pub const KINDS: usize = 21;
 
+#[total]
 pub fn is_solid(v: u8) -> bool {
     v != AIR && v != REED
 }
 
 /// Kinds Mio may stand on.
+#[total]
 pub fn is_floor(v: u8) -> bool {
     v == GRASS || v == DIRT || v == PATH || v == STONE || v == PLANK || v == SAND || v == SNOW
 }
@@ -55,10 +57,12 @@ impl World {
         World { cells: vec![0u8; CELLS] }
     }
 
+    #[total]
     pub fn in_bounds(x: i32, y: i32, z: i32) -> bool {
         x >= 0 && y >= 0 && z >= 0 && (x as usize) < W && (y as usize) < D && (z as usize) < H
     }
 
+    #[total]
     fn index(x: usize, y: usize, z: usize) -> usize
         requires { (x < 64) × (y < 64) × (z < 24) }
         ensures { result < 64 * 64 * 24 }
@@ -67,6 +71,7 @@ impl World {
     }
 
     /// Air outside the world.
+    #[total]
     pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
         if x >= 0 && y >= 0 && z >= 0 && x < W as i32 && y < D as i32 && z < H as i32 {
             let i = World::index(x as usize, y as usize, z as usize);
@@ -104,21 +109,25 @@ impl World {
     }
 
     /// The height of the highest solid voxel in the column, or -1.
+    #[total]
     pub fn ground(&self, x: i32, y: i32) -> i32
         ensures low { pos 0 ≤ℤ result +ℤ pos 1 }
         ensures high { result ≤ℤ pos 23 }
     {
-        let mut z = H as i32 - 1;
-        while z >= 0 {
+        // From the top down; a counter that only grows shows that the search ends.
+        let mut k: u32 = 0;
+        while k < 24 {
+            let z = 23 - k as i32;
             if is_solid(self.get(x, y, z)) {
                 return z;
             }
-            z -= 1;
+            k += 1;
         }
         -1
     }
 
     /// In the world, standing on a floor kind, with two cells of air above.
+    #[total]
     pub fn walkable(&self, x: i32, y: i32) -> bool {
         if !World::in_bounds(x, y, 0) {
             return false;

@@ -178,12 +178,14 @@ fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
     Actor { tx: x, ty: y, x16: x * 16 + 8, y16: y * 16 + 8, z16: (w.ground(x, y) + 1) * 16 }
 }
 
+#[total]
 fn approach(v: i32, target: i32, step: i32) -> i32 {
     let (v, target, step) = (coord(v), coord(target), clamp(step, 0, 64));
     if v < target - step { v + step } else if v > target + step { v - step } else { target }
 }
 
 /// Moves an actor's drawn position toward the center of its tile.
+#[total]
 fn glide(a: &mut Actor, w: &world::World, step: i32) {
     a.x16 = approach(a.x16, tile(a.tx) * 16 + 8, step);
     a.y16 = approach(a.y16, tile(a.ty) * 16 + 8, step);
@@ -193,6 +195,7 @@ fn glide(a: &mut Actor, w: &world::World, step: i32) {
 /// One step of a walk, in 1/16 of a voxel, for a direction on screen. Right on screen is
 /// (+1, -1) in the world and down is (+1, +1), but down covers half the pixels, so the
 /// steps are scaled to move the same distance on screen in all eight directions.
+#[total]
 fn screen_step(sx: i32, sy: i32) -> (i32, i32) {
     if sy == 0 {
         if sx > 0 { (4, -4) } else if sx < 0 { (-4, 4) } else { (0, 0) }
@@ -208,6 +211,7 @@ fn screen_step(sx: i32, sy: i32) -> (i32, i32) {
 }
 
 /// How many whole eights are in `q`, rounding down (toward minus infinity).
+#[total]
 fn eighths(q: i32) -> i32 {
     let q = clamp(q, -128, 128);
     if q >= 0 { q / 8 } else { 0 - (7 - q) / 8 }
@@ -215,6 +219,7 @@ fn eighths(q: i32) -> i32 {
 
 /// Moves an actor by `(vx, vy)` sixteenths if the tile ahead, a little beyond its feet, can
 /// be stepped on. Says whether it moved.
+#[total]
 fn try_walk(a: &mut Actor, w: &world::World, vx: i32, vy: i32) -> bool {
     if vx == 0 && vy == 0 {
         return false;
@@ -246,6 +251,7 @@ fn at_rest(a: &Actor) -> bool {
 
 /// Can one step from `(x, y)` to `(nx, ny)`: walkable, at most one voxel up or down, and no
 /// cutting between two blocked corners.
+#[total]
 fn can_step(w: &world::World, x: i32, y: i32, nx: i32, ny: i32) -> bool {
     if !w.walkable(nx, ny) {
         return false;
@@ -316,8 +322,9 @@ impl Game {
         }
     }
 
-    /// One tick. Proved: progress never goes back: the phase only moves forward (TITLE,
-    /// INTRO, PLAY, DAWN) and freed wisps stay freed.
+    /// One tick. Proved: it always finishes (`#[total]`), and progress never goes back: the
+    /// phase only moves forward (TITLE, INTRO, PLAY, DAWN) and freed wisps stay freed.
+    #[total]
     pub fn step(&mut self, input: Input)
         ensures { (self.old.phase ≤ self.new.phase) × (self.old.freed ≤ self.new.freed) }
     {

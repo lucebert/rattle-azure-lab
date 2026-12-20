@@ -10,13 +10,17 @@ from RattleGenerated.Prelude use
 
 abbrev pub world-impl-World-ground {𝓁} : world-impl-World-ground-given {𝓁, _}
 world-impl-World-ground = record {
-  loop-z = λ now. now.z ≤ℤ pos 23;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. 24 - now.k;
 }
 
 -- Wisps are freed one by one, never unfreed: through the loop over the wisps, the count only grows.
 abbrev pub game-impl-Game-step {𝓁} : game-impl-Game-step-given {𝓁, _}
 game-impl-Game-step = record {
   loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.floats - now.i;
   loop-j = λ now. now.args.self.old.freed ≤ now.self.old.freed;
+  loop-j-measure = λ now. length now.self.wisps - now.j;
   loop-k = λ now. ⊤;
+  loop-k-measure = λ now. now.k;
 }

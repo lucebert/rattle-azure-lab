@@ -2,6 +2,7 @@
 //! into a known range first is what lets the prover check that nothing overflows after it.
 
 /// `v` brought into `lo..=hi`.
+#[total]
 pub fn clamp(v: i32, lo: i32, hi: i32) -> i32
     requires { lo ≤ℤ hi }
     ensures low { lo ≤ℤ result }
@@ -11,6 +12,7 @@ pub fn clamp(v: i32, lo: i32, hi: i32) -> i32
 }
 
 /// `v`, at most `hi`.
+#[total]
 pub fn at_most(v: u32, hi: u32) -> u32
     ensures { result ≤ hi }
 {
@@ -18,6 +20,7 @@ pub fn at_most(v: u32, hi: u32) -> u32
 }
 
 /// `v`, at most `hi`.
+#[total]
 pub fn at_most_us(v: usize, hi: usize) -> usize
     ensures { result ≤ hi }
 {
@@ -25,6 +28,7 @@ pub fn at_most_us(v: usize, hi: usize) -> usize
 }
 
 /// A byte from a number, saturating at 255.
+#[total]
 pub fn byte(v: u32) -> u8
     ensures { result ≤ 255 }
 {
@@ -36,6 +40,7 @@ pub fn byte(v: u32) -> u8
 pub const COORD: i32 = 1 << 20;
 
 /// `v` brought into `-COORD..=COORD`.
+#[total]
 pub fn coord(v: i32) -> i32
     ensures low { pos 0 ≤ℤ result +ℤ pos 1048576 }
     ensures high { result ≤ℤ pos 1048576 }
@@ -44,6 +49,7 @@ pub fn coord(v: i32) -> i32
 }
 
 /// A voxel width, brought into `4..=32`.
+#[total]
 pub fn zoom(tw: i32) -> i32
     ensures low { pos 4 ≤ℤ result }
     ensures high { result ≤ℤ pos 32 }
@@ -52,6 +58,7 @@ pub fn zoom(tw: i32) -> i32
 }
 
 /// A wide intermediate result brought back into `-COORD..=COORD`.
+#[total]
 pub fn coord64(v: i64) -> i32
     ensures low { pos 0 ≤ℤ result +ℤ pos 1048576 }
     ensures high { result ≤ℤ pos 1048576 }
@@ -60,6 +67,7 @@ pub fn coord64(v: i64) -> i32
 }
 
 /// A quarter of a voxel width, in `1..=8`: half a voxel's height on screen.
+#[total]
 pub fn quarter(tw: i32) -> i32
     ensures low { pos 1 ≤ℤ result }
     ensures high { result ≤ℤ pos 8 }
@@ -69,6 +77,7 @@ pub fn quarter(tw: i32) -> i32
 }
 
 /// A tile coordinate, brought near the world: actors and stamps never stray far from it.
+#[total]
 pub fn tile(v: i32) -> i32
     ensures low { pos 0 ≤ℤ result +ℤ pos 16 }
     ensures high { result ≤ℤ pos 80 }
@@ -77,6 +86,7 @@ pub fn tile(v: i32) -> i32
 }
 
 /// The square of a distance, which saturates past 4096.
+#[total]
 pub fn square(d: i32) -> i32
     ensures low { pos 0 ≤ℤ result }
     ensures high { result ≤ℤ pos 16777216 }

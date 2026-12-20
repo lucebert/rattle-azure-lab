@@ -27,9 +27,12 @@ coordinates are driven by unsigned counters, and a few `ensures` (on `depth`, `p
   between 0 and `BELL_COOLDOWN`. Every function that makes or changes a `Game` proves it.
 - **Progress never goes back.** `Game::step` ensures that the phase only moves forward (title,
   intro, play, dawn) and that the count of freed wisps never decreases.
+- **Every frame ends.** `Game::step` is `#[total]`: it never panics and always returns, whatever
+  the input. So do the helpers it calls (`try_walk`, `can_step`, `World::ground`, `walkable`...),
+  and each of its loops has a measure that shrinks.
 
-Not proved yet: that Mio, Kon and the wisps always stand on walkable ground, that `step` always
-terminates (`#[total]`), and that the ending can always be reached. SPEC.md also describes
+Not proved yet: that Mio, Kon and the wisps always stand on walkable ground, and that the ending
+can always be reached. SPEC.md also describes
 kage and cranes, which the game does not have yet; nothing is claimed about them.
 
 ## Layout
