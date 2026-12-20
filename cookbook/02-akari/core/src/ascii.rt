@@ -4,7 +4,8 @@
 
 use std::vec::Vec;
 use crate::color::{self, Rgb};
-use crate::frame::Frame;
+use crate::frame::{self, Frame};
+use crate::world;
 
 pub const CW: usize = 1;
 pub const CH: usize = 2;
@@ -32,10 +33,60 @@ pub struct Screen {
 
 /// Brighter luma never gives a sparser glyph.
 pub fn ramp(l: u32) -> u32 {
-    let n = RAMP.len() as u32;
+    pick(RAMP, l)
+}
+
+/// The glyph of `set` for the brightness `l` in `0..=255`: sets go from sparse to dense.
+pub fn pick(set: &[u8], l: u32) -> u32 {
+    let n = set.len() as u32;
     let l = if l > 255 { 255 } else { l };
     let i = (l * n / 256) as usize;
-    if i < RAMP.len() { RAMP[i] as u32 } else { b'@' as u32 }
+    if i < set.len() { set[i] as u32 } else if !set.is_empty() { set[set.len() - 1] as u32 } else { b' ' as u32 }
+}
+
+/// Glyphs that suit what a pixel shows, so surfaces read as roofs, water, grass or wood.
+pub fn glyphs_for(m: u8) -> &'static [u8] {
+    if m == frame::MAT_SKY {
+        return b" .`'-";
+    }
+    if m == frame::MAT_STAR {
+        return b" .:+*";
+    }
+    if m == frame::MAT_FIGURE {
+        return RAMP;
+    }
+    let kind = m / 4;
+    let face = m % 4;
+    let top = face == 1;
+    if kind == world::GRASS {
+        if top { b"'`,;:!vw" } else { b":;=+*#" }
+    } else if kind == world::DIRT {
+        b",:;-~=+"
+    } else if kind == world::PATH || kind == world::SAND {
+        if top { b":;-+=*" } else { b":;=+*#" }
+    } else if kind == world::STONE {
+        if top { b":+*#%@" } else { b":|+#%@" }
+    } else if kind == world::PLANK {
+        if top { b"-=~=#" } else { b":|!lI#" }
+    } else if kind == world::WOOD || kind == world::BARK || kind == world::TORII {
+        b":|!lI#H"
+    } else if kind == world::ROOF {
+        if top { b"-=~=" } else if face == 2 { b",;/////" } else { b",;\\\\\\\\\\" }
+    } else if kind == world::WATER {
+        b"-~=~-="
+    } else if kind == world::PAPER || kind == world::PAPER_LIT {
+        b":+#H#"
+    } else if kind == world::BLOSSOM || kind == world::PINE || kind == world::MAPLE {
+        b",:*o%&@"
+    } else if kind == world::LANTERN || kind == world::FLOAT {
+        b"oO@"
+    } else if kind == world::SNOW {
+        b":-*#"
+    } else if kind == world::REED {
+        b"'|!l"
+    } else {
+        RAMP
+    }
 }
 
 fn same(a: Cell, b: Cell) -> bool {
@@ -109,7 +160,7 @@ impl Screen {
                 let l = (color::luma(avg) * 3 + color::scale(color::rgb(peak as u8, 0, 0), v).r as u32) / 4;
                 // Lift the darks (a square root), so the night still has texture.
                 let lifted = if l < 64 { isqrt(l * 255) } else { 127 + (l - 64) * 128 / 192 };
-                let glyph = ramp(lifted);
+                let glyph = pick(glyphs_for(f.mat_at(col * CW, row * CH)), lifted);
                 // Color: the pixels' own color, brightened, since a glyph covers only part of its cell.
                 let fg = quantize(boost(avg));
                 self.set(col, row, Cell { glyph, fg });
@@ -225,9 +276,9 @@ impl Screen {
 
 /// Multiplies each channel by 1.75, saturating, keeping the hue of bright colors.
 fn boost(c: Rgb) -> Rgb {
-    let r = c.r as u32 * 7 / 4;
-    let g = c.g as u32 * 7 / 4;
-    let b = c.b as u32 * 7 / 4;
+    let r = c.r as u32 * 9 / 4 + 6;
+    let g = c.g as u32 * 9 / 4 + 6;
+    let b = c.b as u32 * 9 / 4 + 8;
     let m = if r > g { if r > b { r } else { b } } else if g > b { g } else { b };
     if m <= 255 {
         color::rgb(r as u8, g as u8, b as u8)

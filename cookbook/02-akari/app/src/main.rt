@@ -105,6 +105,8 @@ fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
         if b == b' ' { input.bell = true; }
         if b == b'\r' || b == b'\n' || b == b'e' || b == b'E' { input.start = true; }
         if b == b'x' || b == b'X' || b == 3 { *quit = true; }
+        if b == b'+' || b == b'=' { input.zoom = 1; }
+        if b == b'-' || b == b'_' { input.zoom = -1; }
         i += 1;
     }
     input
@@ -114,6 +116,27 @@ fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
 fn push_cue(out: &mut Vec<u8>, name: &[u8]) {
     ascii::push_bytes(out, b"\x1b]7701;");
     ascii::push_bytes(out, name);
+    out.push(7);
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn push_bytes_cue(out: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    ascii::push_bytes(out, b"\x1b]7701;");
+    ascii::push_bytes(out, name);
+    ascii::push_bytes(out, value);
     out.push(7);
 }
 
@@ -190,7 +213,7 @@ fn terminal_size() -> Option<(usize, usize)> {
     if rows < 10 || cols < 20 {
         return None;
     }
-    Some((clamp(cols, 40, 400), clamp(rows, 20, 120)))
+    Some((clamp(cols, 40, 1600), clamp(rows, 20, 400)))
 }
 
 fn clamp(v: usize, low: usize, high: usize) -> usize {
@@ -244,7 +267,7 @@ fn main() {
     }
     let (mut cols, mut rows) = match terminal_size() {
         Some(size) => size,
-        None => (env_number("COLUMNS", 160, 40, 400), env_number("LINES", 50, 20, 120)),
+        None => (env_number("COLUMNS", 160, 40, 1600), env_number("LINES", 50, 20, 400)),
     };
     let mut frame = Frame::new(cols * ascii::CW, rows * ascii::CH);
     let mut screen = Screen::new(cols, rows);
@@ -253,6 +276,7 @@ fn main() {
     push_cue(&mut out, b"music=title");
     let mut quit = false;
     let mut pad = Pad { bits: 0, known: false, quiet: 0 };
+    let mut caption: Vec<u8> = Vec::new();
     while !quit {
         let start = now_nanos();
         if g.time % 8 == 0 {
@@ -266,10 +290,20 @@ fn main() {
             }
         }
         let input = read_input(&mut quit, &mut pad);
+        if pad.known {
+            g.web = true;
+        }
         g.step(input);
         g.render(&mut frame, &mut screen);
         screen.encode(&mut out);
         push_events(&mut out, &g.events);
+        if g.web {
+            let c = g.caption();
+            if !same_bytes(&c, &caption) {
+                push_bytes_cue(&mut out, b"caption=", &c);
+                caption = c;
+            }
+        }
         write_all(&out);
         out.clear();
         let spent = now_nanos().wrapping_sub(start);

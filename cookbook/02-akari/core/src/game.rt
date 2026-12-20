@@ -3,7 +3,7 @@
 use std::vec::Vec;
 use crate::ascii::Screen;
 use crate::color::{self, Rgb};
-use crate::frame::Frame;
+use crate::frame::{self, Frame};
 use crate::iso::{self, Camera};
 use crate::light::Light;
 use crate::scenes::{self, Scene};
@@ -40,9 +40,11 @@ pub struct Input {
     /// The direction comes from keys known to be held (the web page), not from key repeats:
     /// stop as soon as it is released.
     pub steady: bool,
+    /// +1 to come closer, -1 to step back.
+    pub zoom: i32,
 }
 
-pub const NO_INPUT: Input = Input { dx: 0, dy: 0, bell: false, start: false, steady: false };
+pub const NO_INPUT: Input = Input { dx: 0, dy: 0, bell: false, start: false, steady: false, zoom: 0 };
 
 #[derive(Copy, Clone)]
 pub struct Actor {
@@ -87,6 +89,9 @@ pub struct Game {
     cam: Camera,
     mio_left: bool,
     kon_left: bool,
+    zoom: usize,
+    /// Text goes to the web page as captions instead of into the cells.
+    pub web: bool,
     pub events: Vec<u8>,
 }
 
@@ -167,9 +172,11 @@ impl Game {
             following: 0,
             freed: 0,
             floats,
-            cam: Camera { x: 0, y: 0 },
+            cam: Camera { x: 0, y: 0, tw: 12 },
             mio_left: false,
             kon_left: false,
+            zoom: 3,
+            web: false,
             events: Vec::new(),
         }
     }
@@ -183,6 +190,12 @@ impl Game {
         self.time = self.time.wrapping_add(1);
         self.phase_time = self.phase_time.saturating_add(1);
         self.events.clear();
+        if input.zoom > 0 && self.zoom + 1 < iso::ZOOMS.len() {
+            self.zoom += 1;
+        }
+        if input.zoom < 0 && self.zoom > 0 {
+            self.zoom -= 1;
+        }
 
         // The river carries its lanterns east.
         let mut i = 0;
@@ -370,10 +383,11 @@ impl Game {
         } else {
             (self.mio.x16, self.mio.y16)
         };
-        let (px, py) = iso::project16(fx, fy, 3 * 16, Camera { x: 0, y: 0 });
-        let want = Camera { x: px - f.w as i32 / 2, y: py - f.h as i32 * 3 / 5 };
-        self.cam = Camera { x: (self.cam.x * 7 + want.x) / 8, y: (self.cam.y * 7 + want.y) / 8 };
-        if self.time < 2 {
+        let tw = if self.zoom < iso::ZOOMS.len() { iso::ZOOMS[self.zoom] } else { 12 };
+        let (px, py) = iso::project16(fx, fy, 3 * 16, Camera { x: 0, y: 0, tw });
+        let want = Camera { x: px - f.w as i32 / 2, y: py - f.h as i32 * 3 / 5, tw };
+        self.cam = Camera { x: (self.cam.x * 5 + want.x * 3) / 8, y: (self.cam.y * 5 + want.y * 3) / 8, tw };
+        if self.time < 2 || self.cam.tw != tw {
             self.cam = want;
         }
         let cam = self.cam;
@@ -381,7 +395,7 @@ impl Game {
         let dawn = if self.phase == DAWN { if self.phase_time > 255 { 255 } else { self.phase_time } } else { 0 };
         let sky_top = color::mix(color::rgb(10, 14, 44), color::rgb(70, 90, 160), dawn);
         let sky_low = color::mix(color::rgb(58, 44, 104), color::rgb(250, 160, 120), dawn);
-        let ambient = color::mix(color::rgb(46, 54, 96), color::rgb(190, 170, 170), dawn);
+        let ambient = color::mix(color::rgb(60, 70, 118), color::rgb(190, 170, 170), dawn);
         iso::draw_sky(f, sky_top, sky_low, self.time, f.w as i32 * 3 / 4, f.h as i32 / 6);
 
         let lights = self.lights();
@@ -393,8 +407,8 @@ impl Game {
             let (lx, ly) = self.floats[i];
             let (sx, sy) = iso::project16(lx, ly * 16 + 8, 2 * 16, cam);
             let d = iso::depth(lx / 16, ly, 2) + 2;
-            iso::draw_sprite(f, &FLOAT_SPRITE, b"cpLlw", &[color::rgb(80, 40, 30), color::rgb(230, 120, 50), color::rgb(255, 214, 140), color::rgb(255, 160, 70), color::rgb(150, 110, 70)], sx, sy, d, 255, false);
-            iso::glow(f, sx, sy - 6, 16, color::rgb(255, 150, 60), 120);
+            iso::draw_sprite(f, &FLOAT_SPRITE, b"cpLlw", &[color::rgb(80, 40, 30), color::rgb(230, 120, 50), color::rgb(255, 214, 140), color::rgb(255, 160, 70), color::rgb(150, 110, 70)], sx, sy, d, 255, false, cam);
+            iso::glow(f, sx, sy - iso::scaled(3, cam), iso::scaled(16, cam), color::rgb(255, 150, 60), 120);
             i += 1;
         }
 
@@ -411,9 +425,9 @@ impl Game {
             if on {
                 let (sx, sy) = iso::project16(bx + wob_x, by + wob_y, 3 * 16 + (k as i32 % 3) * 8, cam);
                 let d = iso::depth(bx / 16, by / 16, 3);
-                f.put(sx, sy, d, color::rgb(210, 255, 120));
-                f.put(sx + 1, sy, d, color::rgb(210, 255, 120));
-                iso::glow(f, sx, sy, 6, color::rgb(170, 255, 90), 100);
+                f.put(sx, sy, d, color::rgb(210, 255, 120), frame::MAT_STAR);
+                f.put(sx + 1, sy, d, color::rgb(210, 255, 120), frame::MAT_STAR);
+                iso::glow(f, sx, sy, iso::scaled(6, cam), color::rgb(170, 255, 90), 100);
             }
             k += 1;
         }
@@ -427,8 +441,8 @@ impl Game {
                 let (sx, sy) = iso::project16(wsp.a.x16, wsp.a.y16, wsp.a.z16 + 20 + bob + wsp.rise, cam);
                 let d = iso::depth(wsp.a.tx, wsp.a.ty, wsp.a.z16 / 16 + 1) + 3;
                 let fade = if wsp.state == RISE { 255 - (wsp.rise as u32 * 255 / (16 * 12 + 1)) } else { 255 };
-                iso::glow(f, sx, sy - 6, 18, color::rgb(80, 160, 255), 150 * fade / 255);
-                iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade, false);
+                iso::glow(f, sx, sy - iso::scaled(5, cam), iso::scaled(18, cam), color::rgb(80, 160, 255), 150 * fade / 255);
+                iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade, false, cam);
             }
             j += 1;
         }
@@ -437,20 +451,40 @@ impl Game {
             let kd = iso::depth(self.kon.tx, self.kon.ty, self.kon.z16 / 16) + 6;
             
             let kon_frame: &[&[u8]] = if !at_rest(&self.kon) && (self.time / 3) % 2 == 0 { &KON_B } else { &KON_A };
-            iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left);
+            iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left, cam);
 
             let (mx, my) = iso::project16(self.mio.x16, self.mio.y16, self.mio.z16, cam);
             let md = iso::depth(self.mio.tx, self.mio.ty, self.mio.z16 / 16) + 6;
             let walking = !at_rest(&self.mio);
             let mio_frame: &[&[u8]] = if walking && (self.time / 3) % 2 == 0 { &MIO_B } else { &MIO_A };
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
-            iso::draw_sprite(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - bob, md, 255, self.mio_left);
-            let lx = if self.mio_left { mx - 8 } else { mx + 7 };
-            iso::glow(f, lx, my - 8, 10, color::rgb(255, 200, 110), 130);
+            iso::draw_sprite(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam);
+            let lx = if self.mio_left { mx - iso::scaled(8, cam) } else { mx + iso::scaled(7, cam) };
+            iso::glow(f, lx, my - iso::scaled(8, cam), iso::scaled(10, cam), color::rgb(255, 200, 110), 130);
         }
 
         s.from_frame(f);
-        self.overlay(s);
+        if !self.web {
+            self.overlay(s);
+        }
+    }
+
+    /// What the web page should show over the picture: a kind, then lines, split by `|`.
+    pub fn caption(&self) -> Vec<u8> {
+        let mut c: Vec<u8> = Vec::new();
+        if self.phase == TITLE {
+            crate::ascii::push_bytes(&mut c, b"title");
+        } else if self.phase == INTRO {
+            crate::ascii::push_bytes(&mut c, b"haiku|The river is dark \xe2\x80\x94|one paper lantern drifting,|no flame to follow.");
+        } else if self.phase == PLAY {
+            crate::ascii::push_bytes(&mut c, b"play|");
+            crate::ascii::push_number(&mut c, self.freed as u32);
+            c.push(b'|');
+            crate::ascii::push_number(&mut c, self.wisps.len() as u32);
+        } else {
+            crate::ascii::push_bytes(&mut c, b"dawn|The torii glows. The wisps are home.|Go gently, Grandma.|The lantern knows the river.|Dawn. The first cicada.");
+        }
+        c
     }
 
     fn overlay(&self, s: &mut Screen) {

@@ -18,15 +18,36 @@
     text-shadow: 0 0 24px #ff8a3a, 0 0 60px #ff5a2a; }
   #veil .sub { color: #e8e2f2; opacity: 0.85; }
   #veil .keys { color: #9a94b8; font: 13px/1.6 ui-monospace, Menlo, monospace; }
+  #caption { position: absolute; left: 0; right: 0; bottom: 9%; text-align: center; z-index: 1;
+    pointer-events: none; font: 22px/1.7 "Hiragino Mincho ProN", "Yu Mincho", Georgia, serif; color: #f0ecf8;
+    text-shadow: 0 0 6px #000, 0 0 18px #000, 0 0 30px #05050c; }
+  #caption div { opacity: 0; transition: opacity 1.6s ease; }
+  #caption div.on { opacity: 1; }
+  #caption.title { bottom: auto; top: 18%; }
+  #caption .big { font-size: 72px; letter-spacing: 0.3em; color: #ffcf7a; text-shadow: 0 0 24px #ff8a3a, 0 0 60px #ff5a2a, 0 0 8px #000; }
+  #caption .gold { color: #ffcf7a; }
+  #caption .small { font: 14px/1.6 ui-monospace, Menlo, monospace; color: #b8b2d0; }
+  #hud { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; display: flex; gap: 28px;
+    padding: 10px 18px; background: #0b0b14e0; border-top: 1px solid #ffffff14; color: #9a94b8;
+    font: 13px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; }
+  #hud b { color: #ffcf7a; font-weight: 400; }
+  #hud kbd { border: 1px solid #ffffff30; border-radius: 3px; padding: 1px 6px; margin-right: 6px; color: #e8e2f2; }
   #veil .go { margin-top: 10px; padding: 10px 26px; border: 1px solid #ffcf7a66; border-radius: 3px; }
 </style>
 </head>
 <body>
 <div id="term"></div>
+<div id="caption"></div>
+<div id="hud" style="display:none">
+  <span><b id="wisps">灯 0/5</b> wisps home</span>
+  <span><kbd>WASD</kbd>walk</span><span><kbd>SPACE</kbd>bell</span>
+  <span><kbd>wheel</kbd><kbd>+</kbd><kbd>-</kbd>zoom</span><span><kbd>[</kbd><kbd>]</kbd>resolution</span>
+</div>
 <div id="veil">
   <h1>灯り</h1>
   <div class="sub">AKARI — a lantern for the way home</div>
   <div class="keys">WASD / ZQSD / arrows: walk (hold two for diagonals) · SPACE: bell · X: quit<br>
+    wheel or + / -: zoom · [ / ]: resolution<br>
     sound on — headphones recommended</div>
   <div class="go">click to begin</div>
 </div>
@@ -39,7 +60,7 @@
 // '0' + input and '1' + JSON size; the server sends '0' + output.
 const term = new Terminal({
   fontFamily: 'Menlo, "DejaVu Sans Mono", "Courier New", monospace',
-  fontSize: 9, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
+  fontSize: 6, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
   disableStdin: false, allowProposedApi: true,
   theme: { background: "#05050c", foreground: "#d8d4e8", cursor: "#05050c" },
 });
@@ -67,6 +88,8 @@ function connect() {
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send(enc.encode(JSON.stringify({ AuthToken: "", columns: term.cols, rows: term.rows })));
+    // Tells the game a page is here: text then comes as captions, not in the cells.
+    send("0", new Uint8Array([0x80]));
   };
   ws.onmessage = (e) => {
     const data = new Uint8Array(e.data);
@@ -77,10 +100,29 @@ function connect() {
 
 term.onData((d) => send("0", d));
 term.onBinary((d) => send("0", Uint8Array.from(d, (c) => c.charCodeAt(0))));
-window.addEventListener("resize", () => {
+function refit() {
   fit.fit();
   send("1", JSON.stringify({ columns: term.cols, rows: term.rows }));
-});
+}
+window.addEventListener("resize", refit);
+
+// Resolution: a smaller font means more cells, so more pixels for the game to draw.
+const SIZES = [3, 4, 5, 6, 7, 8, 10, 12];
+function resolution(step) {
+  const i = Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(term.options.fontSize) + step));
+  term.options.fontSize = SIZES[i];
+  refit();
+}
+// Zoom: the wheel brings the camera closer or farther.
+let wheelAt = 0;
+window.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const now = performance.now();
+  if (now - wheelAt < 120) return;
+  wheelAt = now;
+  send("0", e.deltaY < 0 ? "+" : "-");
+}, { passive: false, capture: true });
 
 // ---------------------------------------------------------------- held keys: 8 directions
 // A terminal repeats only the last key pressed, so two held keys can't make a diagonal.
@@ -97,6 +139,16 @@ function padByte() {
 function sendPad() { send("0", new Uint8Array([padByte()])); }
 // e.code names the physical key, so ZQSD on AZERTY is the same as WASD on QWERTY.
 term.attachCustomKeyEventHandler((e) => {
+  if (["+", "=", "-", "_"].includes(e.key) || e.code === "NumpadAdd" || e.code === "NumpadSubtract") {
+    if (e.type === "keydown") send("0", (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") ? "-" : "+");
+    e.preventDefault();
+    return false;
+  }
+  if ((e.key === "[" || e.key === "]") && !e.ctrlKey && !e.metaKey) {
+    if (e.type === "keydown") resolution(e.key === "[" ? 1 : -1);
+    e.preventDefault();
+    return false;
+  }
   if (!(e.code in DIRS) || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.type === "keydown") { if (!held.has(e.code)) { held.add(e.code); sendPad(); } }
   else if (e.type === "keyup") { held.delete(e.code); sendPad(); }
@@ -259,9 +311,51 @@ class Music {
   }
 }
 
+// ---------------------------------------------------------------- captions
+// The game sends a kind and lines: "haiku|line|line", "play|freed|total", "dawn|...".
+const cap = document.getElementById("caption");
+let capTimers = [];
+function showLines(lines, cls, gap, first) {
+  capTimers.forEach(clearTimeout); capTimers = [];
+  cap.innerHTML = ""; cap.className = cls || "";
+  lines.forEach((text, i) => {
+    const d = document.createElement("div");
+    if (typeof text === "object") { d.textContent = text[0]; d.className = text[1]; } else d.textContent = text;
+    cap.appendChild(d);
+    capTimers.push(setTimeout(() => d.classList.add("on"), first + i * gap));
+  });
+}
+function fadeOut(after) {
+  capTimers.push(setTimeout(() => cap.querySelectorAll("div").forEach((d) => d.classList.remove("on")), after));
+}
+function caption(text) {
+  const parts = text.split("|"), kind = parts[0];
+  const hud = document.getElementById("hud");
+  if (kind === "title") {
+    hud.style.display = "none";
+    showLines([["灯り", "big"], ["AKARI — a lantern for the way home", "gold"], ["press SPACE", "small"]], "title", 500, 300);
+  } else if (kind === "haiku") {
+    showLines(parts.slice(1), "", 2000, 600);
+    fadeOut(13000);
+  } else if (kind === "play") {
+    hud.style.display = "flex";
+    document.getElementById("wisps").textContent = "灯 " + parts[1] + "/" + parts[2];
+    if (!caption.played) {
+      caption.played = true;
+      showLines(["Kon the white fox waits by the bridge. Follow him north."], "", 0, 200);
+      fadeOut(6000);
+    }
+  } else if (kind === "dawn") {
+    hud.style.display = "none";
+    showLines([[parts[1], "gold"], ...parts.slice(2)], "", 2200, 1500);
+  }
+}
+
 function cue(text) {
+  const eq = text.indexOf("=");
+  const key = text.slice(0, eq), value = text.slice(eq + 1);
+  if (key === "caption") { caption(value); return true; }
   if (!ac) return true;
-  const [key, value] = text.split("=");
   if (key === "sfx") {
     if (value === "step") step();
     else if (value === "bell") bell(2400, [[1, 1], [1.5, 0.6], [2.2, 0.5], [3.3, 0.3]], 1.6, 0.12); // suzu

@@ -34,7 +34,14 @@ bazel build //app:akari_unproved
 ```
 
 Keys: WASD or ZQSD (or arrows) move Mio up, left, down and right on the screen; in the browser,
-two held keys walk diagonally. Space rings the bell, X quits.
+two held keys walk diagonally. Space rings the bell, X quits. The mouse wheel or `+` / `-`
+zoom (voxels from 4 to 32 pixels wide); in the browser, `[` / `]` change the resolution (the
+font size, so the number of cells, up to 1600 x 400).
+
+Each pixel remembers what it shows (roof, water, grass, wood, paper...), and the ASCII step
+picks glyphs that suit it: slashes on roofs, dashes on water, ticks on grass, bars on wood.
+In the browser, the haiku and the HUD are HTML captions sent by the game as OSC 7701 cues, so
+they stay readable at any resolution.
 
 In a browser, with sound: serve it with ttyd and this repository's page.
 

@@ -3,8 +3,21 @@
 use std::vec::Vec;
 use crate::color::{Rgb, BLACK};
 
-pub const MAX_W: usize = 1024;
-pub const MAX_H: usize = 512;
+pub const MAX_W: usize = 1600;
+pub const MAX_H: usize = 800;
+
+// What a pixel shows, so the ASCII step can pick glyphs that suit it: roofs get slashes,
+// water gets dashes, grass gets ticks. Voxel faces are `kind * 4 + face`, from 4 up.
+pub const MAT_SKY: u8 = 0;
+pub const MAT_STAR: u8 = 1;
+pub const MAT_FIGURE: u8 = 2;
+
+/// The material of a face (1 top, 2 left, 3 right) of a voxel kind.
+pub fn material(kind: u8, face: u8) -> u8 {
+    let k = if kind > 60 { 60 } else { kind };
+    let f = if face > 3 { 3 } else { face };
+    k * 4 + f
+}
 
 #[derive(Drop)]
 pub struct Frame {
@@ -12,22 +25,24 @@ pub struct Frame {
     pub h: usize,
     pixels: Vec<Rgb>,
     depth: Vec<u16>,
+    mats: Vec<u8>,
 }
 
 impl Frame {
     pub fn new(w: usize, h: usize) -> Frame {
         let w = if w > MAX_W { MAX_W } else { w };
         let h = if h > MAX_H { MAX_H } else { h };
-        Frame { w, h, pixels: vec![BLACK; w * h], depth: vec![0u16; w * h] }
+        Frame { w, h, pixels: vec![BLACK; w * h], depth: vec![0u16; w * h], mats: vec![0u8; w * h] }
     }
 
     /// Writes the pixel when it is in the frame and `d` is at least as near as what is there.
-    pub fn put(&mut self, x: i32, y: i32, d: u16, c: Rgb) {
+    pub fn put(&mut self, x: i32, y: i32, d: u16, c: Rgb, m: u8) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
             let i = y as usize * self.w + x as usize;
-            if i < self.pixels.len() && i < self.depth.len() && d >= self.depth[i] {
+            if i < self.pixels.len() && i < self.depth.len() && i < self.mats.len() && d >= self.depth[i] {
                 self.pixels[i] = c;
                 self.depth[i] = d;
+                self.mats[i] = m;
             }
         }
     }
@@ -39,6 +54,15 @@ impl Frame {
             if i < self.pixels.len() { self.pixels[i] } else { BLACK }
         } else {
             BLACK
+        }
+    }
+
+    pub fn mat_at(&self, x: usize, y: usize) -> u8 {
+        if x < self.w && y < self.h {
+            let i = y * self.w + x;
+            if i < self.mats.len() { self.mats[i] } else { MAT_SKY }
+        } else {
+            MAT_SKY
         }
     }
 
@@ -57,9 +81,10 @@ impl Frame {
             let mut x = 0;
             while x < self.w {
                 let i = y * self.w + x;
-                if i < self.pixels.len() && i < self.depth.len() {
+                if i < self.pixels.len() && i < self.depth.len() && i < self.mats.len() {
                     self.pixels[i] = c;
                     self.depth[i] = 0;
+                    self.mats[i] = MAT_SKY;
                 }
                 x += 1;
             }
