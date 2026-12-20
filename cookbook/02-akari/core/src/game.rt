@@ -34,6 +34,7 @@ const TRAIL: usize = 24;
 
 #[derive(Copy, Clone)]
 pub struct Input {
+    /// The direction on screen: x to the right, y down, each -1, 0 or 1.
     pub dx: i32,
     pub dy: i32,
     pub bell: bool,
@@ -108,6 +109,8 @@ pub struct Game {
     pub radius: i32,
     pub bell_cooldown: u32,
     held: (i32, i32),
+    /// Mio walked this step.
+    mio_moving: bool,
     held_for: u32,
     following: usize,
     freed: usize,
@@ -140,6 +143,50 @@ fn glide(a: &mut Actor, w: &world::World, step: i32) {
     a.x16 = approach(a.x16, tile(a.tx) * 16 + 8, step);
     a.y16 = approach(a.y16, tile(a.ty) * 16 + 8, step);
     a.z16 = approach(a.z16, (w.ground(a.tx, a.ty) + 1) * 16, step);
+}
+
+/// One step of a walk, in 1/16 of a voxel, for a direction on screen. Right on screen is
+/// (+1, -1) in the world and down is (+1, +1), but down covers half the pixels, so the
+/// steps are scaled to move the same distance on screen in all eight directions.
+fn screen_step(sx: i32, sy: i32) -> (i32, i32) {
+    if sy == 0 {
+        if sx > 0 { (4, -4) } else if sx < 0 { (-4, 4) } else { (0, 0) }
+    } else if sx == 0 {
+        if sy > 0 { (8, 8) } else { (-8, -8) }
+    } else if sy > 0 {
+        if sx > 0 { (8, 3) } else { (3, 8) }
+    } else if sx > 0 {
+        (-3, -8)
+    } else {
+        (-8, -3)
+    }
+}
+
+/// Moves an actor by `(vx, vy)` sixteenths if the tile ahead, a little beyond its feet, can
+/// be stepped on. Says whether it moved.
+fn try_walk(a: &mut Actor, w: &world::World, vx: i32, vy: i32) -> bool {
+    if vx == 0 && vy == 0 {
+        return false;
+    }
+    let (vx, vy) = (clamp(vx, -16, 16), clamp(vy, -16, 16));
+    let x16 = clamp(coord(a.x16) + vx, -256, 1280);
+    let y16 = clamp(coord(a.y16) + vy, -256, 1280);
+    let px = x16 + (if vx > 0 { 5 } else if vx < 0 { -5 } else { 0 });
+    let py = y16 + (if vy > 0 { 5 } else if vy < 0 { -5 } else { 0 });
+    let (mx, my) = (tile(a.tx), tile(a.ty));
+    let (ax, ay) = (tile(px >> 4), tile(py >> 4));
+    if (ax != mx || ay != my) && !can_step(w, mx, my, ax, ay) {
+        return false;
+    }
+    let (nx, ny) = (tile(x16 >> 4), tile(y16 >> 4));
+    if (nx != mx || ny != my) && !can_step(w, mx, my, nx, ny) {
+        return false;
+    }
+    a.x16 = x16;
+    a.y16 = y16;
+    a.tx = nx;
+    a.ty = ny;
+    true
 }
 
 fn at_rest(a: &Actor) -> bool {
@@ -200,6 +247,7 @@ impl Game {
             radius: R_BASE,
             bell_cooldown: 0,
             held: (0, 0),
+            mio_moving: false,
             held_for: 0,
             following: 0,
             freed: 0,
@@ -257,22 +305,25 @@ impl Game {
             self.held = (0, 0);
         }
 
-        // Mio moves one tile at a time, gliding between them.
-        if at_rest(&self.mio) && (self.held.0 != 0 || self.held.1 != 0) {
-            let (hx, hy) = (clamp(self.held.0, -1, 1), clamp(self.held.1, -1, 1));
-            let (mx, my) = (tile(self.mio.tx), tile(self.mio.ty));
-            let nx = mx + hx;
-            let ny = my + hy;
-            // On screen, x grows to the right and down, y to the left and down.
-            let across = hx - hy;
-            if across < 0 {
+        // Mio walks freely, at the same speed on screen in every direction; tiles only say
+        // where she may go.
+        self.mio_moving = false;
+        let (hx, hy) = (clamp(self.held.0, -1, 1), clamp(self.held.1, -1, 1));
+        if hx != 0 || hy != 0 {
+            if hx < 0 {
                 self.mio_left = true;
-            } else if across > 0 {
+            } else if hx > 0 {
                 self.mio_left = false;
             }
-            if can_step(&self.scene.world, mx, my, nx, ny) {
-                self.mio.tx = nx;
-                self.mio.ty = ny;
+            let (vx, vy) = screen_step(hx, hy);
+            let before = (tile(self.mio.tx), tile(self.mio.ty));
+            // Along the wall when straight on is blocked.
+            let moved = try_walk(&mut self.mio, &self.scene.world, vx, vy)
+                || try_walk(&mut self.mio, &self.scene.world, vx, 0)
+                || try_walk(&mut self.mio, &self.scene.world, 0, vy);
+            self.mio_moving = moved;
+            let (nx, ny) = (tile(self.mio.tx), tile(self.mio.ty));
+            if nx != before.0 || ny != before.1 {
                 let mut k = TRAIL - 1;
                 while k > 0 {
                     if k < self.trail.len() {
@@ -283,12 +334,12 @@ impl Game {
                 if !self.trail.is_empty() {
                     self.trail[0] = (nx, ny);
                 }
-                if self.time % 2 == 0 {
-                    self.events.push(EV_STEP);
-                }
+            }
+            if moved && self.time % 4 == 0 {
+                self.events.push(EV_STEP);
             }
         }
-        glide(&mut self.mio, &self.scene.world, SPEED);
+        self.mio.z16 = approach(self.mio.z16, (self.scene.world.ground(self.mio.tx, self.mio.ty) + 1) * 16, SPEED);
 
         // Kon walks two steps behind.
         if self.trail.len() > 2 {
@@ -302,7 +353,7 @@ impl Game {
             self.kon.tx = kx;
             self.kon.ty = ky;
         }
-        glide(&mut self.kon, &self.scene.world, SPEED - 1);
+        glide(&mut self.kon, &self.scene.world, SPEED + 2);
 
         // The bell: a ring of light that grows and fades.
         if self.bell_cooldown > 0 {
@@ -340,7 +391,7 @@ impl Game {
                     wsp.a.tx = tx;
                     wsp.a.ty = ty;
                 }
-                glide(&mut wsp.a, &self.scene.world, SPEED - 1);
+                glide(&mut wsp.a, &self.scene.world, SPEED + 2);
                 if in_gate {
                     wsp.state = RISE;
                     self.events.push(EV_TORII);
@@ -501,7 +552,7 @@ impl Game {
 
             let (mx, my) = iso::project16(self.mio.x16, self.mio.y16, self.mio.z16, cam);
             let md = iso::depth(self.mio.tx, self.mio.ty, self.mio.z16 / 16) + 6;
-            let walking = !at_rest(&self.mio);
+            let walking = self.mio_moving;
             let mio_frame: &[&[u8]] = if walking && (self.time / 3) % 2 == 0 { &MIO_B } else { &MIO_A };
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
             if self.canvas {

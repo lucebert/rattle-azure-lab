@@ -48,13 +48,11 @@ struct Pad {
     zoom: u8,
 }
 
-/// Screen directions to world steps: right is (+1, -1), down is (+1, +1).
+/// Held keys to a direction on screen: x to the right, y down.
 fn pad_step(bits: u8) -> (i32, i32) {
     let sx = (if bits & 8 != 0 { 1 } else { 0 }) - (if bits & 4 != 0 { 1 } else { 0 });
     let sy = (if bits & 2 != 0 { 1 } else { 0 }) - (if bits & 1 != 0 { 1 } else { 0 });
-    let dx = sx + sy;
-    let dy = sy - sx;
-    (if dx > 1 { 1 } else if dx < -1 { -1 } else { dx }, if dy > 1 { 1 } else if dy < -1 { -1 } else { dy })
+    (sx, sy)
 }
 
 /// What the keys pressed since the last frame ask for. `quit` is set by X or Ctrl-C.
@@ -107,18 +105,18 @@ fn read_input(quit: &mut bool, pad: &mut Pad) -> Input {
         // Arrows: ESC [ A..D.
         if b == 0x1b && i + 2 < n && buf[i + 1] == b'[' {
             let k = buf[i + 2];
-            if k == b'A' { input.dx = -1; input.dy = -1; }
-            if k == b'B' { input.dx = 1; input.dy = 1; }
-            if k == b'D' { input.dx = -1; input.dy = 1; }
-            if k == b'C' { input.dx = 1; input.dy = -1; }
+            if k == b'A' { input.dx = 0; input.dy = -1; }
+            if k == b'B' { input.dx = 0; input.dy = 1; }
+            if k == b'D' { input.dx = -1; input.dy = 0; }
+            if k == b'C' { input.dx = 1; input.dy = 0; }
             i += 3;
             continue;
         }
         // Up, down, left and right on the screen, for QWERTY (WASD) and AZERTY (ZQSD).
-        if b == b'w' || b == b'W' || b == b'z' || b == b'Z' { input.dx = -1; input.dy = -1; }
-        if b == b's' || b == b'S' { input.dx = 1; input.dy = 1; }
-        if b == b'a' || b == b'A' || b == b'q' || b == b'Q' { input.dx = -1; input.dy = 1; }
-        if b == b'd' || b == b'D' { input.dx = 1; input.dy = -1; }
+        if b == b'w' || b == b'W' || b == b'z' || b == b'Z' { input.dx = 0; input.dy = -1; }
+        if b == b's' || b == b'S' { input.dx = 0; input.dy = 1; }
+        if b == b'a' || b == b'A' || b == b'q' || b == b'Q' { input.dx = -1; input.dy = 0; }
+        if b == b'd' || b == b'D' { input.dx = 1; input.dy = 0; }
         if b == b' ' { input.bell = true; }
         if b == b'\r' || b == b'\n' || b == b'e' || b == b'E' { input.start = true; }
         if b == b'x' || b == b'X' || b == 3 { *quit = true; }
@@ -248,7 +246,7 @@ fn shot(frames: usize) {
     while i < frames {
         let mut input = game::NO_INPUT;
         if i == 1 { input.start = true; }
-        if i > 2 && i < 2 + walk { input.dx = -1; input.dy = -1; }
+        if i > 2 && i < 2 + walk { input.dx = 0; input.dy = -1; }
         g.step(input);
         g.render(&mut frame, &mut screen);
         i += 1;

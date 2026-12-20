@@ -66,6 +66,9 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
   catch the moon, the lantern warms what is near it);
 - cloth hangs from a chain of springs: each row follows the one above, late, so it sways in
   gusts and trails when Mio walks or stops; the lantern swings on its pole;
+- the game ticks 15 times a second; the page shows 60 by drawing a moment 110 ms in the
+  past, between the two frames around it (camera and figures), with the walk cycle driven by
+  the distance walked so feet don't slide;
 - zoom scales the cells (the page asks the game for 32 or 16 pixel voxels), so the world and
   the figures keep their proportions at every zoom.
 
