@@ -32,6 +32,19 @@
   #hud b { color: #ffcf7a; font-weight: 400; }
   #hud kbd { border: 1px solid #ffffff30; border-radius: 3px; padding: 1px 6px; margin-right: 6px; color: #e8e2f2; }
   #veil .go { margin-top: 10px; padding: 10px 26px; border: 1px solid #ffcf7a66; border-radius: 3px; }
+  #proved { margin-top: 22px; max-width: 600px; padding: 14px 22px 12px; cursor: default;
+    border-top: 1px solid #ffcf7a33; text-align: left; color: #c8c2dc; }
+  #proved h2 { margin: 0 0 8px; text-align: center; font-weight: 400; font-size: 15px;
+    letter-spacing: 0.18em; color: #ffcf7a; }
+  #proved h2 span { display: block; margin-top: 2px; font: 12px/1.4 ui-monospace, Menlo, monospace;
+    letter-spacing: 0; color: #8f89ad; }
+  #proved ul { margin: 0; padding: 0; list-style: none; font: 12.5px/1.55 ui-monospace, Menlo, monospace; }
+  #proved li { padding-left: 1.4em; text-indent: -1.4em; }
+  #proved li::before { content: "✓ "; color: #8fd18a; }
+  #proved li b { color: #f0ecf8; font-weight: 400; }
+  #proved a { display: block; margin-top: 10px; text-align: center; color: #ffcf7a;
+    font: 13px/1.5 ui-monospace, Menlo, monospace; text-decoration: none; }
+  #proved a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -49,6 +62,17 @@
     wheel or + / -: zoom<br>
     sound on — headphones recommended</div>
   <div class="go">click to begin</div>
+  <div id="proved">
+    <h2>MATHEMATICALLY PROVED<span>written in Rattle; every build is checked by its prover: no proof, no game</span></h2>
+    <ul>
+      <li><b>It never crashes:</b> no integer overflow, no out-of-bounds index, no division by zero, every cast fits, every system call meets its contract.</li>
+      <li><b>Every frame ends:</b> one tick of the game always finishes, whatever you press.</li>
+      <li><b>Everyone stands on walkable ground:</b> Mio, Kon and every wisp, at every moment.</li>
+      <li><b>Progress never goes back:</b> the night only moves toward dawn, and a freed wisp stays freed.</li>
+      <li><b>The lantern and the bell stay in their bounds:</b> the light's radius and the bell's rest always stay within their limits.</li>
+    </ul>
+    <a href="https://github.com/lucebert/rattle-azure-lab/tree/main/cookbook/02-akari#status" target="_blank" rel="noopener">read the code and the proofs on GitHub →</a>
+  </div>
 </div>
 <script>
 "use strict";
@@ -1993,6 +2017,8 @@ function cue(text) {
 // ---------------------------------------------------------------- start
 layout();
 requestAnimationFrame(draw);
+// The list of proofs and its link are read, not clicked through to the game.
+document.getElementById("proved").addEventListener("click", (e) => e.stopPropagation());
 document.getElementById("veil").addEventListener("click", () => {
   document.getElementById("veil").remove();
   startAudio();
