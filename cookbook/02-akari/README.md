@@ -68,6 +68,8 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
   she walks, rasterized into cells with depth and normals, lit by the moon and her lantern,
   with contours where one part passes in front of another; her hair, scarf and lantern hang
   on ropes that the wind and her steps swing;
+  `node tools/mio-sheet.js > sheet.ppm` renders her from the page's own code into a contact
+  sheet (walk frames at four headings, then a cut), to judge the body and the gait;
 - Kon is typeset from its drawings, shaded from the masks;
 - cloth hangs from a chain of springs: each row follows the one above, late, so it sways in
   gusts and trails when Mio walks or stops; the lantern swings on its pole;
