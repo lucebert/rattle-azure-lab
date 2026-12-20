@@ -646,7 +646,7 @@ const WORLD_SP = 0.5; // the world's view: ground z shows at half scale on scree
 const CHAR_PITCH = 0.36, CP = Math.cos(CHAR_PITCH), SP = Math.sin(CHAR_PITCH); // a lower view for her
 const MATS = "CHRtgowvdhFKjuBLxyakqsY";
 const MAT = {}; for (let i = 0; i < MATS.length; i++) MAT[MATS[i]] = i + 1;
-const STEP = 40; // a stride, in units
+const STEP = 50; // a stride, in units
 const mio = {
   yaw: 0.3, yawSet: false, dist: 0, last: null, speed: 0, walk: 0, attack: -1, trail: [],
   hair: rope(5, 4), scarfA: rope(7, 4.5), scarfB: rope(6, 4.5), lamp: rope(3, 3.5),
@@ -773,7 +773,7 @@ function poseMio(dt, t, mx, mz) {
   // Running, the free arm streams straight back behind her; standing, it hangs.
   const swingL = gait * 2.5 * w;
   const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 8)
-    : lerp3(T(shoulder(-1), 0, -3, -21), T(shoulder(-1), -19 + swingL, -5, -9), w);
+    : lerp3(T(shoulder(-1), 0, -3, -21), T(shoulder(-1), -12 + swingL, -4.5, -18), w);
   const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
     const sh = shoulder(side);
     const elbow = ik(sh, hand, 12, 11.5, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
@@ -936,14 +936,20 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     capsule(A.sh, A.elbow, 3.2, 2.7, M.C);
     capsule(A.elbow, A.hand, 2.7, 2, M.C);
     // The wide kimono sleeve: a bag hanging from the arm, open at the cuff, red inside.
+    // Its frame follows the arm, whichever way the arm points; the cloth droops below it.
     const along = [A.hand[0] - A.sh[0], A.hand[1] - A.sh[1], A.hand[2] - A.sh[2]];
-    const drag = [-mx * 1.2, 0, -mz * 1.2];
+    const al = Math.hypot(...along) || 1, d = along.map((x) => x / al);
+    let e1 = [d[1] * 0 - d[2] * 1, d[2] * 0 - d[0] * 0, d[0] * 1 - d[1] * 0]; // d x up
+    let el = Math.hypot(...e1); if (el < 0.2) { e1 = q.TF.slice(); el = 1; }
+    e1 = e1.map((x) => x / el);
+    const e2 = [d[1] * e1[2] - d[2] * e1[1], d[2] * e1[0] - d[0] * e1[2], d[0] * e1[1] - d[1] * e1[0]];
+    const drag = [-mx * 0.8, 0, -mz * 0.8];
     sheet(14, 6, (u, v) => {
       const a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-      const c = add(A.sh, along, 0.15 + v * 0.7);
-      const depth = 3.2 + v * 2.4, hang = 2.5 + v * 7;
-      const p = [c[0] + q.TF[0] * ca * depth + drag[0] * v + q.TS[0] * sa * 2.6 * A.side * 0.4, c[1] - (0.5 - 0.5 * Math.cos(a + Math.PI / 2)) * hang + sa * 1.5, c[2] + q.TF[2] * ca * depth + drag[2] * v];
-      return vert(p, [q.TF[0] * ca + q.TS[0] * sa * A.side, 0.1, q.TF[2] * ca + q.TS[2] * sa * A.side]);
+      const c = add(A.sh, along, 0.18 + v * 0.62);
+      const r = 2.9 + v * 1.4, hang = (1.5 + v * 4.5) * (0.5 - 0.5 * sa);
+      const p = [c[0] + (e1[0] * ca + e2[0] * sa) * r + drag[0] * v, c[1] + (e1[1] * ca + e2[1] * sa) * r - hang, c[2] + (e1[2] * ca + e2[2] * sa) * r + drag[2] * v];
+      return vert(p, [e1[0] * ca + e2[0] * sa, e1[1] * ca + e2[1] * sa, e1[2] * ca + e2[2] * sa]);
     }, M.C, M.l);
     sphere(A.hand, 1.8, M.d);
   }

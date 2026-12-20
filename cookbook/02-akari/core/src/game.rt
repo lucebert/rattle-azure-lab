@@ -362,13 +362,13 @@ impl Game {
             } else if hx > 0 {
                 self.mio_left = false;
             }
-            // A ninja's run: three fifths of the table's pace, about two of her heights a
-            // second. The pace is kept in eighths of a sixteenth and what does not make a whole
+            // A ninja's run: four fifths of the table's pace, about two and a half of her
+            // heights a second. The pace is kept in eighths of a sixteenth and what does not make a whole
             // sixteenth is carried to the next tick, so she moves evenly.
             let (sx, sy) = screen_step(hx, hy);
             let (sx, sy) = (clamp(sx, -16, 16), clamp(sy, -16, 16));
-            let ax = clamp(self.walk_rx, 0, 7) + sx * 24 / 5;
-            let ay = clamp(self.walk_ry, 0, 7) + sy * 24 / 5;
+            let ax = clamp(self.walk_rx, 0, 7) + sx * 32 / 5;
+            let ay = clamp(self.walk_ry, 0, 7) + sy * 32 / 5;
             let vx = clamp(eighths(ax), -16, 16);
             let vy = clamp(eighths(ay), -16, 16);
             self.walk_rx = clamp(ax - vx * 8, 0, 7);
