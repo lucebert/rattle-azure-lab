@@ -36,6 +36,18 @@ resource "azurerm_network_security_group" "this" {
     source_address_prefix      = var.allowed_ssh_cidr
     destination_address_prefix = "*"
   }
+
+  security_rule {
+    name                       = "allow-web-game-from-me"
+    priority                   = 110
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = tostring(var.web_port)
+    source_address_prefix      = var.allowed_ssh_cidr
+    destination_address_prefix = "*"
+  }
 }
 
 resource "azurerm_public_ip" "this" {
@@ -92,6 +104,11 @@ resource "azurerm_linux_virtual_machine" "this" {
     offer     = "ubuntu-24_04-lts"
     sku       = "server"
     version   = "latest"
+  }
+
+  # cloud-init only runs on first boot: changing it must not recreate the VM.
+  lifecycle {
+    ignore_changes = [custom_data]
   }
 
   custom_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {

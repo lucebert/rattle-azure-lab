@@ -49,6 +49,12 @@ variable "allowed_ssh_cidr" {
   }
 }
 
+variable "web_port" {
+  description = "Port of the web terminal (ttyd) that serves the cookbook games, open to allowed_ssh_cidr only."
+  type        = number
+  default     = 7681
+}
+
 variable "rattle_repo_url" {
   description = "Rattle repository to clone."
   type        = string

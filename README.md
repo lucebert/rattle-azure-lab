@@ -49,6 +49,17 @@ With `auto_bootstrap = true`, the build starts by itself on first boot: `tmux at
 
 > ⚠️ The 23:00 auto-shutdown also stops a running bootstrap. Start it early, or set `auto_shutdown_time = null`.
 
+## Playing the cookbook games in a browser
+
+`scripts/serve-game.sh` serves a game with [ttyd](https://github.com/tsl0922/ttyd) as a systemd service.
+The port (`web_port`, 7681 by default) is open to `allowed_ssh_cidr` only.
+
+```bash
+scp scripts/serve-game.sh azureuser@$(terraform output -raw public_ip):~/
+ssh azureuser@$(terraform output -raw public_ip) '~/serve-game.sh ~/01-yokai-night'
+open "$(terraform output -raw game_url)"
+```
+
 ## Testing Rattle
 
 Once `~/rattle/rattle/build/rattle` is built, from `~/rattle/rattle`:
