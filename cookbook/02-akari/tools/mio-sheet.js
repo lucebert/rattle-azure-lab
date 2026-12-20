@@ -62,6 +62,17 @@ for (const [name, yaw] of headings) {
   }
   rows.push(row);
 }
+{
+  // Standing, at six headings, after a few seconds at rest (the scarf settled).
+  const row = [];
+  for (let hI = 0; hI < 6; hI++) {
+    reset(hI * Math.PI / 3 + 0.3);
+    for (let i = 0; i < 240; i++) buildMio(1 / 60, i / 60, 0, 0, k, CELL_W, CELL_H);
+    const R = buildMio(1 / 60, 4, 0, 0, k, CELL_W, CELL_H);
+    row.push({ W: R.W, H: R.H, key: R.b.key.slice(), shade: R.b.shade.slice(), warm: R.b.warm.slice() });
+  }
+  rows.push(row);
+}
 const C0 = Math.floor(rows[0][0].W * 0.22), C1 = Math.ceil(rows[0][0].W * 0.78); // the middle of each frame
 const fw = (C1 - C0) * CELL_W * BLOCK, fh = rows[0][0].H * CELL_H * BLOCK;
 const cols = 6, WW = fw * cols, HH = fh * rows.length;

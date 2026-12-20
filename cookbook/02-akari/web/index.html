@@ -743,7 +743,9 @@ function startSlash() {
 }
 
 // Verlet: the root follows the body, the rest hangs, is blown, and trails behind as she moves.
-function swing(r, root, dt, t, move, wind, gravity) {
+// A rope of cloth or hair: Verlet points, dragged by her motion, pushed by the wind. `stir`
+// is how much it flutters: a scarf at rest hangs and only stirs, it does not whirl.
+function swing(r, root, dt, t, move, wind, gravity, stir = 1, damp = 0.96) {
   if (!r.init) { for (let i = 0; i < r.p.length; i++) { r.p[i] = [root[0] - i * r.seg * 0.7, root[1] - i * r.seg * 0.7, root[2]]; r.q[i] = r.p[i].slice(); } r.init = true; }
   const steps = Math.max(1, Math.ceil(dt / 0.01)), h = dt / steps;
   for (let s = 0; s < steps; s++) {
@@ -751,15 +753,15 @@ function swing(r, root, dt, t, move, wind, gravity) {
     const gust = 0.6 + 0.5 * Math.sin(t * 0.83) * Math.sin(t * 0.31 + 1.3);
     for (let i = 1; i < r.p.length; i++) {
       const p = r.p[i], q = r.q[i];
-      const flutter = Math.sin(t * 7.3 - i * 0.9) * 18 * gust;
-      const ax = wind[0] * gust + flutter * 0.3, ay = -gravity + Math.sin(t * 5.1 - i) * 8 * gust, az = wind[2] * gust + flutter * 0.5;
-      const nx = p[0] + (p[0] - q[0]) * 0.96 - move[0] / steps + ax * h * h;
-      const ny = p[1] + (p[1] - q[1]) * 0.96 + ay * h * h;
-      const nz = p[2] + (p[2] - q[2]) * 0.96 - move[2] / steps + az * h * h;
+      const flutter = Math.sin(t * 7.3 - i * 0.9) * 18 * gust * stir;
+      const ax = wind[0] * gust + flutter * 0.3, ay = -gravity + Math.sin(t * 5.1 - i) * 8 * gust * stir, az = wind[2] * gust + flutter * 0.5;
+      const nx = p[0] + (p[0] - q[0]) * damp - move[0] / steps + ax * h * h;
+      const ny = p[1] + (p[1] - q[1]) * damp + ay * h * h;
+      const nz = p[2] + (p[2] - q[2]) * damp - move[2] / steps + az * h * h;
       r.q[i] = [p[0] - move[0] / steps, p[1], p[2] - move[2] / steps];
       r.p[i] = [nx, ny, nz];
     }
-    for (let it = 0; it < 3; it++) for (let i = 1; i < r.p.length; i++) {
+    for (let it = 0; it < 5; it++) for (let i = 1; i < r.p.length; i++) {
       const a = r.p[i - 1], b = r.p[i];
       const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz) || 1;
       const k = r.seg / d;
@@ -872,7 +874,7 @@ function poseMio(dt, t, mx, mz) {
   const swingL = gait * 2.5 * w;
   if (!blade) rh = lerp3(hilt, T(shoulder(1), -13 - swingL, 2.5, -18), w);
   const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 8)
-    : lerp3(T(shoulder(-1), 0, -3, -21), T(shoulder(-1), -13 + swingL, -2.5, -18), w);
+    : lerp3(T(shoulder(-1), 0.5, 1.8, -21), T(shoulder(-1), -13 + swingL, -2.5, -18), w);
   const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
     const sh = shoulder(side);
     const elbow = ik(sh, hand, 12, 11.5, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
@@ -896,8 +898,11 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   const { F, S, P, T, w, atk, pelvis, chest, neck, head, legs, arms, blade, rh } = q;
   const move = [mx, 0, mz], wind = [-18 - 12 * Math.sin(t * 0.4), 0, -8];
   swing(mio.hair, T(head, -4.5, 0, 2), dt, t, move, wind, 120);
-  swing(mio.scarfA, T(neck, -3.5, 1.2, -1), dt, t + 1, move, [wind[0] * 1.6, 0, wind[2]], 160);
-  swing(mio.scarfB, T(neck, -3.5, -1.2, -1.5), dt, t + 2.3, move, [wind[0] * 1.3, 0, wind[2] * 1.4], 180);
+  // The scarf's tails: heavy wool. At rest they hang down her back and barely stir; running,
+  // her motion lays them out behind her, with a slow ripple, never a spin.
+  const run = Math.min(1, mio.speed / 150);
+  swing(mio.scarfA, T(neck, -3.5, 1.2, -1), dt, t + 1, move, [wind[0] * (0.25 + 0.5 * run), 0, wind[2] * 0.3], 260, 0.12 + 0.25 * run, 0.88);
+  swing(mio.scarfB, T(neck, -3.5, -1.2, -1.5), dt, t + 2.3, move, [wind[0] * (0.2 + 0.45 * run), 0, wind[2] * 0.35], 280, 0.1 + 0.22 * run, 0.88);
   swing(mio.lamp, T(pelvis, 2, 10, 0), dt, t * 0.5, move, [wind[0] * 0.08, 0, 0], 400);
 
   const heightPx = 112 * k;
@@ -1052,7 +1057,7 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     sheet(14, 6, (u, v) => {
       const a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
       const c = add(A.sh, along, 0.18 + v * 0.62);
-      const r = 2.9 + v * 1.4 * (1 - 0.5 * w), hang = (1.5 + v * 4.5) * (0.5 - 0.5 * sa) * flat;
+      const r = 2.7 + v * 1.1 * (1 - 0.4 * w), hang = (1 + v * 2.6) * (0.5 - 0.5 * sa) * flat;
       const p = [c[0] + (e1[0] * ca + e2[0] * sa) * r + drag[0] * v, c[1] + (e1[1] * ca + e2[1] * sa) * r - hang, c[2] + (e1[2] * ca + e2[2] * sa) * r + drag[2] * v];
       return vert(p, [e1[0] * ca + e2[0] * sa, e1[1] * ca + e2[1] * sa, e1[2] * ca + e2[2] * sa]);
     }, M.C, M.l);
@@ -1061,7 +1066,7 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   group = 0;
   // The katana: scabbard through the obi on her left; the blade out when she cuts.
   // Short and steep, close to the coat: a long level stick read as one more arm.
-  const mouth = T(pelvis, 5, -6.5, 4), tip = T(pelvis, -15, -7.5, -15);
+  const mouth = T(pelvis, 5, -6.5, 4), tip = T(pelvis, -8, -7.2, -19);
   capsule(mouth, tip, 1.1, 0.9, M.K);
   if (blade) {
     capsule(blade.from, rh, 1.0, 1.0, M.j);
@@ -1241,6 +1246,46 @@ function slashSound() {
   n.start(now); n.stop(now + 0.4);
 }
 
+// Kon at rest breathes, swings his tail, sniffs, flicks an ear, blinks; walking, the tail
+// sways with the trot and lifts behind him. Each is a small warp of where a cell reads the
+// drawing (in the drawing's own units, 168 x 120: tail up at the left, head at the right).
+const konPose = {
+  tail: 0, nod: 0, ear: 0, breath: 0, blink: false, lift: 0,
+  set(st, t, walking, phase, vel) {
+    const beat = (period, len, seed) => { const u = (t + seed) % period; return u < len ? Math.sin(Math.PI * u / len) : 0; };
+    const walk = st.walkW = (st.walkW || 0) + ((walking ? 1 : 0) - (st.walkW || 0)) * 0.08;
+    this.breath = Math.sin(t * 2 * Math.PI / 2.6) * (1 - walk);
+    // The tail: a slow lazy swing at rest, now and then a quick flick; trotting, it sways
+    // with the steps and streams a little lower behind.
+    this.tail = (0.09 * Math.sin(t * 1.7) + 0.22 * beat(5.3, 0.45, 1.1)) * (1 - walk)
+      + walk * (0.1 * Math.sin(phase * Math.PI) - Math.min(0.25, Math.abs(vel) / 600));
+    // The head: a slow breath of a nod, and a sniff at the ground every few seconds.
+    this.nod = (0.8 * Math.sin(t * 0.9) + 4 * beat(6.7, 1.1, 3.2)) * (1 - walk) + walk * Math.abs(Math.sin(phase * Math.PI)) * 1.5;
+    this.ear = 2.2 * beat(4.1, 0.16, 0.4) * (1 - walk);
+    this.blink = (t + 2.3) % 3.9 < 0.13;
+  },
+  // Where the cell at (x, y) reads the drawing.
+  at(x, y, w, h) {
+    const kx = w / 168, ky = h / 120, X = x / kx, Y = y / ky;
+    let sx = X, sy = Y;
+    // Breathing: the chest and back rise and fall over the standing legs.
+    sy = 111 + (sy - 111) / (1 + 0.016 * this.breath);
+    // The tail turns about its root; the turn fades in from the root, so nothing tears.
+    if (X < 70 && Y < 70) {
+      const px0 = 64, py0 = 58, dx = sx - px0, dy = sy - py0, d = Math.hypot(dx, dy);
+      const a = -this.tail * Math.max(0, Math.min(1, (d - 4) / 18));
+      const ca = Math.cos(a), sa = Math.sin(a);
+      sx = px0 + dx * ca - dy * sa; sy = py0 + dx * sa + dy * ca;
+    }
+    // The head nods, and an ear flicks.
+    if (X > 104 && Y < 56) {
+      const wgt = Math.max(0, Math.min(1, (X - 104) / 14));
+      sy -= this.nod * wgt;
+      if (Y < 24 && X > 116) sx -= this.ear * Math.max(0, (24 - Y) / 16);
+    }
+    return [sx * kx, sy * ky];
+  },
+};
 function drawFigure(g, f, dt, t, cam, mask) {
   if (f.who === 0) return drawMio(g, f, dt, t, cam, mask);
   const st = actors[f.who];
@@ -1281,6 +1326,7 @@ function drawFigure(g, f, dt, t, cam, mask) {
     sp.px = new Uint32Array(sp.img.data.buffer);
   }
   const px = sp.px;
+  if (f.who) konPose.set(st, t, walking, phase, vel);
   const shoulder = sp.h * (f.who ? 0.3 : 0.32);
   const links = st.chain;
   const clothShift = (y, k) => {
@@ -1299,10 +1345,17 @@ function drawFigure(g, f, dt, t, cam, mask) {
     for (let c = 0; c < cols; c++) {
       let x = (c + 0.5) * ux;
       if (f.mirror) x = sp.w - x;
+      let yk = yi;
       // Rigid parts first, where they are; then the lantern, swung; then cloth, blown.
       let k = sp.key[yi * sp.w + Math.min(sp.w - 1, x | 0)];
       let sx = x;
-      if (!k || !RIGID.has(k)) {
+      if (f.who) {
+        // Kon is an animal, not cloth: the body is whole, and alive in its own ways.
+        const at = konPose.at(x, y, sp.w, sp.h);
+        sx = at[0]; yk = Math.max(0, Math.min(sp.h - 1, at[1] | 0));
+        k = sx >= 0 && sx < sp.w ? sp.key[yk * sp.w + (sx | 0)] : null;
+        if (k === "e" && konPose.blink) k = "w";
+      } else if (!k || !RIGID.has(k)) {
         k = null;
         const pivot = sp.lamp ? sp.lamp[1] - 16 * (sp.w / 96) : 0;
         if (sp.lamp && y > pivot) {
@@ -1326,7 +1379,7 @@ function drawFigure(g, f, dt, t, cam, mask) {
         }
       }
       if (!k) { setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0); continue; }
-      const j = yi * sp.w + Math.max(0, Math.min(sp.w - 1, sx | 0));
+      const j = yk * sp.w + Math.max(0, Math.min(sp.w - 1, sx | 0));
       const pal = PAL[k] || PAL.R;
       const n = (hash(c * 7 + id, r * 13) & 255) / 255;
       let s = Math.max(0, Math.min(1, sp.shade[j] + (n - 0.5) * 0.16));
