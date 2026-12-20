@@ -26,3 +26,15 @@ game-put_wisp-returns known = elim known.if-j-len.branch [
       rw eq (all_set _ known.args.wisps.old known.args.j known.args.w known.requires.1 known.requires.0)
   | inr b ↦ rw b.end-wisps known.requires.1
 ]
+
+pub game-put_kage-returns {𝓁} : needs.game-put_kage-returns-goal {𝓁}
+game-put_kage-returns known = elim known.if-j-len.branch [
+  | inl a ↦
+      let eq : known.args.kage.new ≡ set known.args.kage.old known.args.j known.args.k =
+        sym a.deref_mut.ensures.after ∙ a.end-value ∙ ap (λ l. set l known.args.j known.args.k) a.deref_mut.ensures.before in
+      rw eq (all_set _ known.args.kage.old known.args.j known.args.k known.requires.1 known.requires.0)
+  | inr b ↦ rw b.end-kage known.requires.1
+]
+
+pub game-add_kage-returns {𝓁} : needs.game-add_kage-returns-goal {𝓁}
+game-add_kage-returns known = rw known.push.ensures.value (all_push _ known.args.kage.old known.args.k known.requires.1 known.requires.0)

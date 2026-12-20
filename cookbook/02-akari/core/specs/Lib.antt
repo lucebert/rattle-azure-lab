@@ -1,6 +1,6 @@
 -- The vocabulary of Akari's gameplay contracts.
 
-from Prim.Native.Nat use ℕ, suc, zero
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
 from RattleGenerated.Prelude use inl, inr, Bool, List, true, pos, ℤ, ◌≤ℤ◌, ◌<ℤ◌, ◌+ℤ◌, ◌*ℤ◌, ◌≡◌
 from Rattle.core.specs.Sequences.Slice use HasAt
 from Rattle.core.specs.Sequences.Array use All
@@ -15,6 +15,13 @@ abbrev pub Standable : List Bool → ℤ → ℤ → Type 0
 Standable walk x y =
   (pos 0 ≤ℤ x) × (x <ℤ pos 64) × (pos 0 ≤ℤ y) × (y <ℤ pos 64)
   × ((cell : ℕ) × (pos cell ≡ (y *ℤ pos 64) +ℤ x) × HasAt walk cell true)
+
+-- Tile (x, y) is dark enough for a kage: in the world, and lit at most KAGE_FEAR (60) in the
+-- light map, which holds how lit each of the world's columns is, row by row.
+abbrev pub Dark : List ℕ → ℤ → ℤ → Type 0
+Dark lit x y =
+  (pos 0 ≤ℤ x) × (x <ℤ pos 64) × (pos 0 ≤ℤ y) × (y <ℤ pos 64)
+  × ((cell : ℕ) × (pos cell ≡ (y *ℤ pos 64) +ℤ x) × ((light : ℕ) × HasAt lit cell light × light ≤ 60))
 
 mod _ {A : Type 0} where
   -- Putting an element that holds into a list where all hold keeps them all holding.

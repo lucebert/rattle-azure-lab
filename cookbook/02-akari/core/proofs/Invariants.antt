@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.akari_core.crate.given use world-impl-World-ground-given, game-impl-Game-step-given, game-walk_map-given, game-impl-Game-new-given
+from Rattle.akari_core.crate.given use world-impl-World-ground-given, game-impl-Game-step-given, game-walk_map-given, game-impl-Game-new-given, game-impl-Game-light_map-given
 from Prim.Native.Nat use suc, zero
 from Rattle.core.specs.Sequences.Array use All
 from Rattle.akari_core.specs use Standable
@@ -25,6 +25,8 @@ game-impl-Game-step = record {
   loop-j-measure = λ now. length now.self.wisps - now.j;
   loop-k = λ now. ⊤;
   loop-k-measure = λ now. now.k;
+  loop-q = λ now. All (λ k. Standable now.self.old.walk k.a.tx k.a.ty) now.self.old.kage;
+  loop-q-measure = λ now. length now.self.kage - now.q;
 }
 
 abbrev pub game-walk_map {𝓁} : game-walk_map-given {𝓁, _}
@@ -36,6 +38,19 @@ game-walk_map = record {
 abbrev pub game-impl-Game-new {𝓁} : game-impl-Game-new-given {𝓁, _}
 game-impl-Game-new = record {
   loop-i = λ now. All (λ w. Standable now.walk w.a.tx w.a.ty) now.wisps;
+  loop-q = λ now. All (λ k. Standable now.walk k.a.tx k.a.ty) now.kage;
   loop-k = λ now. ⊤;
   loop-j = λ now. ⊤;
+}
+
+abbrev pub game-impl-Game-light_map {𝓁} : game-impl-Game-light_map-given {𝓁, _}
+game-impl-Game-light_map = record {
+  loop-c = λ now. ⊤;
+  loop-c-measure = λ now. 4096 - now.c;
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.self.scene.lights - now.i;
+  loop-j = λ now. ⊤;
+  loop-j-measure = λ now. length now.self.floats - now.j;
+  loop-k = λ now. ⊤;
+  loop-k-measure = λ now. length now.self.wisps - now.k;
 }

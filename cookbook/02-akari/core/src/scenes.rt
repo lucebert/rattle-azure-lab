@@ -26,6 +26,8 @@ pub struct Scene {
     pub wisps: Vec<(i32, i32)>,
     /// The torii's gate: the tiles where wisps are set free.
     pub gate: (i32, i32, i32, i32),
+    /// Where the kage, the shadows, wait in the dark.
+    pub kage: Vec<(i32, i32)>,
     /// Floating lanterns: x in 1/16 of a voxel, and the row of the river they drift on.
     pub floats: Vec<(i32, i32)>,
 }
@@ -292,6 +294,13 @@ pub fn kawabe() -> Scene {
     wisps.push((40, 58));
     wisps.push((28, 40));
 
+    let mut kage = Vec::new();
+    kage.push((8, 40));
+    kage.push((48, 40));
+    kage.push((6, 52));
+    kage.push((32, 54));
+    kage.push((52, 28));
+
     let mut floats = Vec::new();
     floats.push((3 * 16, RIVER_Y0 + 1));
     floats.push((17 * 16, RIVER_Y0 + 4));
@@ -306,6 +315,7 @@ pub fn kawabe() -> Scene {
         spawn: (21, 57),
         wisps,
         gate: (BRIDGE_X0 - 1, 10, BRIDGE_X1, 12),
+        kage,
         floats,
     }
 }

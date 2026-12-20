@@ -31,14 +31,21 @@ coordinates are driven by unsigned counters, and a few `ensures` (on `depth`, `p
   the input. So do the helpers it calls (`try_walk`, `can_step`, `World::ground`, `walkable`...),
   and each of its loops has a measure that shrinks.
 
-- **Everyone stands on walkable ground.** A second ghost field of `Game` says that Mio, Kon and
-  every wisp always stand on a tile of the walk map, which `Game::new` builds once from the
+- **Everyone stands on walkable ground.** A second ghost field of `Game` says that Mio, Kon,
+  every wisp and every kage always stand on a tile of the walk map, which `Game::new` builds once from the
   world (`specs/Lib.antt` defines `Standable`). Moves go only through checks: `try_walk` ensures
   that Mio stays on walkable tiles, and Kon and the wisps step onto a tile only if it is
   walkable, or wait. `Game::new` refuses a scene where Mio has no walkable tile to start on.
+- **The light always protects.** Kage, shadows that creep toward Mio while she plays, move only
+  through `move_kage`, which ensures that a kage either stays put or ends on a tile lit at most
+  `KAGE_FEAR` in the light map; `kage_step` checks each step with `dark`. The light map is what
+  the game computes each tick from the lamps, the river's lanterns, the wisps and Mio's lantern
+  (`Game::light_map`); its own arithmetic is checked, its faithfulness to the drawn light is not.
+  So a kage never enters a lit tile, and in practice waits at the edge of her lantern; the
+  bell's flash widens it and makes them back off.
 
-Not proved yet: that the ending can always be reached. SPEC.md also describes
-kage and cranes, which the game does not have yet; nothing is claimed about them.
+Not proved yet: that the ending can always be reached. SPEC.md also describes cranes, which
+the game does not have yet; nothing is claimed about them.
 
 ## Layout
 
