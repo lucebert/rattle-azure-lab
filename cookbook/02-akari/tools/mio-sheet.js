@@ -14,7 +14,7 @@ const window = {};
 const lib = new Function("window", "slashSound", src)(window, () => {});
 const { mio, buildMio, PAL } = lib;
 
-const CELL_W = 3, CELL_H = 5, k = 2.6, BLOCK = 1; // cells as the game makes them, drawn 2x
+const CELL_W = 3, CELL_H = 5, k = +(process.env.K || 2.6), BLOCK = 1; // cells as the game makes them, drawn 2x
 const frames = [];
 function snap(label) {
   const R = buildMio(1 / 60, 3.7, 0, 0, k, CELL_W, CELL_H);

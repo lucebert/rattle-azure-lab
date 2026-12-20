@@ -65,7 +65,7 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
 - Mio is a body in 3D, built like Cinder Vigil's keeper: surfaces (a long coat open in front
   whose sides follow the legs, a torso lathed around the spine, bag sleeves lined in red, a
   wide sugegasa) and rounded parts on a skeleton, posed every frame (a ninja run driven by
-  the distance run: low and leaning in, knees driving, the free arm streaming back; a katana cut on `J` or a click, leaving a crescent of light), turned to face where
+  the distance run: leaning in, each foot down only as it passes under her, knees and heels high, both arms streaming back, the coat flying out behind; a katana cut on `J` or a click, leaving a crescent of light), turned to face where
   she walks, rasterized into cells with depth and normals, lit by the moon and her lantern,
   with contours where one part passes in front of another; her hair, scarf and lantern hang
   on ropes that the wind and her steps swing;
