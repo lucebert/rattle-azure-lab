@@ -21,11 +21,11 @@ function snap(label) {
   frames.push({ R: { W: R.W, H: R.H, key: R.b.key.slice(), shade: R.b.shade.slice(), warm: R.b.warm.slice() }, label });
 }
 function reset(yaw) { mio.yaw = yaw; mio.yawSet = true; mio.dist = 0; mio.walk = 0; mio.speed = 0; mio.attack = -1; for (const r of [mio.hair, mio.scarfA, mio.scarfB, mio.lamp]) r.init = false; }
-const headings = [["right", 0], ["down-right", Math.PI / 4], ["down", Math.PI / 2], ["left-up", Math.PI * 1.25]];
+const headings = [["right", 0], ["down", Math.PI / 2], ["up", -Math.PI / 2], ["left-up", Math.PI * 1.25]];
 const rows = [];
 for (const [name, yaw] of headings) {
   reset(yaw);
-  const speed = 60; // units a second
+  const speed = 73; // units a second, as she walks in the game
   for (let i = 0; i < 60; i++) buildMio(1 / 60, i / 60, Math.cos(yaw) * speed / 60, Math.sin(yaw) * speed / 60, k, CELL_W, CELL_H);
   const row = [];
   for (let f = 0; f < 6; f++) {
@@ -57,7 +57,7 @@ rows.forEach((row, ry) => row.forEach((R, cx) => {
   for (let r = 0; r < R.H; r++) for (let c = C0; c < C1; c++) {
     const i = r * R.W + c, key = R.key[i];
     if (!key) continue;
-    const pal = PAL[key] || PAL.C, s = R.shade[i], lo = pal[0], hi = pal[1], w = key === "Y" ? 0 : R.warm[i] * 0.5;
+    const pal = PAL[key] || PAL.C, s = R.shade[i], lo = pal[0], hi = pal[1], w = key === "Y" ? 0 : R.warm[i] * 0.22;
     const col = [0, 1, 2].map((j) => Math.min(255, lo[j] + (hi[j] - lo[j]) * s + w * [70, 40, 5][j]) | 0);
     for (let y = 0; y < CELL_H * BLOCK - 1; y++) for (let x = 0; x < CELL_W * BLOCK - 1; x++) {
       const X = cx * fw + (c - C0) * CELL_W * BLOCK + x, Y = ry * fh + r * CELL_H * BLOCK + y;

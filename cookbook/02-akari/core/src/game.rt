@@ -147,6 +147,9 @@ pub struct Game {
     held: (i32, i32),
     /// Mio walked this step.
     mio_moving: bool,
+    /// What is left of her last step, in eighths of a sixteenth (`0..=7`).
+    walk_rx: i32,
+    walk_ry: i32,
     held_for: u32,
     following: usize,
     freed: usize,
@@ -196,6 +199,12 @@ fn screen_step(sx: i32, sy: i32) -> (i32, i32) {
     } else {
         (-8, -3)
     }
+}
+
+/// How many whole eights are in `q`, rounding down (toward minus infinity).
+fn eighths(q: i32) -> i32 {
+    let q = clamp(q, -128, 128);
+    if q >= 0 { q / 8 } else { 0 - (7 - q) / 8 }
 }
 
 /// Moves an actor by `(vx, vy)` sixteenths if the tile ahead, a little beyond its feet, can
@@ -284,6 +293,8 @@ impl Game {
             bell_cooldown: 0,
             held: (0, 0),
             mio_moving: false,
+            walk_rx: 0,
+            walk_ry: 0,
             held_for: 0,
             following: 0,
             freed: 0,
@@ -351,7 +362,17 @@ impl Game {
             } else if hx > 0 {
                 self.mio_left = false;
             }
-            let (vx, vy) = screen_step(hx, hy);
+            // A walk, not a run: three tenths of the table's pace, about one of her heights a
+            // second. The pace is kept in eighths of a sixteenth and what does not make a whole
+            // sixteenth is carried to the next tick, so she moves evenly.
+            let (sx, sy) = screen_step(hx, hy);
+            let (sx, sy) = (clamp(sx, -16, 16), clamp(sy, -16, 16));
+            let ax = clamp(self.walk_rx, 0, 7) + sx * 12 / 5;
+            let ay = clamp(self.walk_ry, 0, 7) + sy * 12 / 5;
+            let vx = clamp(eighths(ax), -16, 16);
+            let vy = clamp(eighths(ay), -16, 16);
+            self.walk_rx = clamp(ax - vx * 8, 0, 7);
+            self.walk_ry = clamp(ay - vy * 8, 0, 7);
             let before = (tile(self.mio.tx), tile(self.mio.ty));
             // Along the wall when straight on is blocked.
             let moved = try_walk(&mut self.mio, &self.scene.world, vx, vy)

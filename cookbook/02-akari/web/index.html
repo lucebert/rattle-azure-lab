@@ -308,7 +308,10 @@ function layout() {
   const z = ZOOM[grid.zoom];
   const far = z < 0.8;
   grid.zoomIndex = far ? 4 : 6;
-  grid.dpr = Math.min(2, window.devicePixelRatio || 1);
+  // Retina on a large screen means four times the pixels to fill every frame: past about three
+  // million, draw at a lower density (glyphs are drawn at that density, so they stay sharp).
+  const area = window.innerWidth * window.innerHeight;
+  grid.dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1, Math.sqrt(3.0e6 / Math.max(1, area))));
   const k = far ? 2 : 1;
   // Cells are whole device pixels, so glyphs stay sharp.
   const gw = Math.max(4, Math.round(4 * z * k * grid.dpr)), gh = Math.max(7, Math.round(7 * z * k * grid.dpr));
@@ -642,7 +645,7 @@ const WORLD_SP = 0.5; // the world's view: ground z shows at half scale on scree
 const CHAR_PITCH = 0.36, CP = Math.cos(CHAR_PITCH), SP = Math.sin(CHAR_PITCH); // a lower view for her
 const MATS = "CHRtgowvdhFKjuBLxyakqsY";
 const MAT = {}; for (let i = 0; i < MATS.length; i++) MAT[MATS[i]] = i + 1;
-const STEP = 15; // a step, in units
+const STEP = 33; // a step, in units
 const mio = {
   yaw: 0.3, yawSet: false, dist: 0, last: null, speed: 0, walk: 0, attack: -1, trail: [],
   hair: rope(5, 4), scarfA: rope(7, 4.5), scarfB: rope(6, 4.5), lamp: rope(3, 3.5),
@@ -718,7 +721,8 @@ function poseMio(dt, t, mx, mz) {
   const cut = atk < 0 ? -1 : atk < 0.1 ? 0 : atk < 0.26 ? (atk - 0.1) / 0.16 : 1;
   const twist = atk < 0 ? 0 : atk < 0.1 ? -0.45 * (atk / 0.1) : atk < 0.26 ? -0.45 + 1.15 * smooth01(cut) : 0.7 * (1 - smooth01((atk - 0.36) / 0.26));
   const yaw = mio.yaw, F = [Math.cos(yaw), 0, Math.sin(yaw)], S = [-Math.sin(yaw), 0, Math.cos(yaw)];
-  const ty = yaw + twist * 0.8 + Math.sin(cyc * 2 * Math.PI) * 0.08 * w;
+  // Shoulders turn against the hips: the right shoulder back as the right foot leads.
+  const ty = yaw + twist * 0.8 - Math.cos(cyc * 2 * Math.PI) * 0.1 * w;
   const TF = [Math.cos(ty), 0, Math.sin(ty)], TS = [-Math.sin(ty), 0, Math.cos(ty)];
   const P = (fw, sd, y) => [F[0] * fw + S[0] * sd, y, F[2] * fw + S[2] * sd];
   const T = (base, fw, sd, dy) => [base[0] + TF[0] * fw + TS[0] * sd, base[1] + dy, base[2] + TF[2] * fw + TS[2] * sd];
@@ -730,24 +734,31 @@ function poseMio(dt, t, mx, mz) {
     const p = (cyc + (side > 0 ? 0 : 0.5)) % 1;
     let fwd, lift, toe;
     if (p < 0.5) { fwd = STEP / 2 - (p / 0.5) * STEP; lift = 0; toe = p > 0.4 ? (p - 0.4) * 6 : 0; }
-    else { const u = (p - 0.5) / 0.5; fwd = -STEP / 2 + STEP * smooth01(u); lift = Math.sin(Math.PI * u) * 4.5; toe = Math.sin(Math.PI * u) * 0.6; }
+    else {
+      // Swing: the heel rises behind her first, then the foot passes under her, low.
+      const u = (p - 0.5) / 0.5;
+      fwd = -STEP / 2 + STEP * smooth01(Math.max(0, (u - 0.1) / 0.9));
+      lift = Math.sin(Math.PI * Math.min(1, u * 1.25)) * 7;
+      toe = -Math.sin(Math.PI * Math.min(1, u * 1.6)) * 0.9;
+    }
     fwd *= w; lift *= w; toe *= w;
     if (side > 0) fwd += lunge * 9;
     return { side, p, fwd, lift, toe };
   });
-  // The hips: lowest as a foot lands, over the planted foot.
-  const plant = legs[0].p < 0.5 ? 1 : -1;
-  const bob = w * (0.9 * Math.cos(cyc * 4 * Math.PI) - 0.9) + breathe * 0.3 - lunge * 4;
-  const pelvis = P(lunge * 3, plant * 0.7 * w, 51 + bob);
+  // The hips: lowest when both feet are down (a foot lands at cyc 0 and 0.5, the legs then
+  // spread a whole step), highest over the planted foot; they lean over it.
+  const reach = Math.sqrt(45.8 * 45.8 + (STEP / 2) * (STEP / 2)) - 45.8;
+  const bob = -w * (reach + 0.8) * (0.5 + 0.5 * Math.cos(cyc * 4 * Math.PI)) - w * 0.8 + breathe * 0.3 - lunge * 4;
+  const pelvis = P(lunge * 3, Math.sin(cyc * 2 * Math.PI) * 1.6 * w, 50.6 + bob);
   const lean = 2.5 * w + lunge * 4;
   const chest = T(pelvis, lean, 0, 21 + breathe), neck = T(pelvis, lean * 1.3, 0, 30 + breathe);
   const head = T(pelvis, lean * 1.45 + 0.8, 0, 37.5 + breathe);
   for (const L of legs) {
-    L.hip = add(pelvis, P(0, L.side * 4.4, -2));
-    L.ankle = P(L.fwd, L.side * 5.2, 3.4 + L.lift);
+    L.hip = add(pelvis, P(0, L.side * 4.2, -2));
+    L.ankle = P(L.fwd, L.side * 4.6, 3.4 + L.lift);
     L.knee = ik(L.hip, L.ankle, 23, 22.8, F);
     const tf = [F[0] * Math.cos(L.toe), Math.sin(L.toe) * 0.4, F[2] * Math.cos(L.toe)];
-    L.toeP = add(L.ankle, tf, 6.5); L.heel = add(L.ankle, F, -2);
+    L.toeP = add(L.ankle, tf, 5); L.heel = add(L.ankle, F, -1.6);
   }
   // Arms: the left swings against the stride; the right rests on the hilt, or cuts.
   const shoulder = (side) => T(chest, 0, side * 10, 7);
@@ -761,8 +772,8 @@ function poseMio(dt, t, mx, mz) {
     rh = add(T(chest, 0, 0, -4), bd, 14);
     blade = { from: add(rh, bd, -6), to: add(rh, bd, 38), dir: bd };
   }
-  const swingL = Math.sin(cyc * 2 * Math.PI) * 7 * w; // left arm forward with the right leg
-  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 10) : add(T(shoulder(-1), swingL, -2.5, -25), [0, Math.abs(swingL) * 0.15, 0]);
+  const swingL = Math.cos(cyc * 2 * Math.PI) * 8 * w; // left arm forward with the right leg
+  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 10) : add(T(shoulder(-1), swingL, -3.5, -25), [0, Math.abs(swingL) * 0.15, 0]);
   const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
     const sh = shoulder(side);
     const elbow = ik(sh, hand, 14, 13, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
@@ -784,10 +795,10 @@ function rasterFor(W, H) {
 function buildMio(dt, t, mx, mz, k, gw, gh) {
   const q = poseMio(dt, t, mx, mz);
   const { F, S, P, T, w, atk, pelvis, chest, neck, head, legs, arms, blade, rh } = q;
-  const move = [mx, 0, mz], wind = [-55 - 30 * Math.sin(t * 0.4), 0, -18];
+  const move = [mx, 0, mz], wind = [-18 - 12 * Math.sin(t * 0.4), 0, -8];
   swing(mio.hair, T(head, -4.5, 0, 2), dt, t, move, wind, 120);
-  swing(mio.scarfA, T(neck, -3.5, 1.2, -1), dt, t + 1, move, [wind[0] * 1.6, 0, wind[2]], 70);
-  swing(mio.scarfB, T(neck, -3.5, -1.2, -1.5), dt, t + 2.3, move, [wind[0] * 1.3, 0, wind[2] * 1.4], 80);
+  swing(mio.scarfA, T(neck, -3.5, 1.2, -1), dt, t + 1, move, [wind[0] * 1.6, 0, wind[2]], 160);
+  swing(mio.scarfB, T(neck, -3.5, -1.2, -1.5), dt, t + 2.3, move, [wind[0] * 1.3, 0, wind[2] * 1.4], 180);
   swing(mio.lamp, T(pelvis, 2, 9, 2), dt, t * 0.5, move, [wind[0] * 0.08, 0, 0], 400);
 
   const heightPx = 112 * k;
@@ -816,8 +827,9 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
       }
     }
   };
+  let group = 0; // when set, every capsule drawn belongs to this limb
   const capsule = (a, c, ra, rc, m, glow) => {
-    part = (part % 250) + 1;
+    part = group || (part % 200) + 1;
     const len = Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
     const n = Math.max(1, Math.ceil(len / (Math.min(ra, rc) * 0.4)));
     for (let i = 0; i <= n; i++) sphere(lerp3(a, c, i / n), ra + (rc - ra) * (i / n), m, glow);
@@ -830,23 +842,28 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   ropeDraw(mio.scarfA, 1.7, 1, M.F); ropeDraw(mio.scarfB, 1.5, 0.9, M.F);
   ropeDraw(mio.hair, 2.2, 1, M.h);
   for (const L of legs) {
+    group = L.side > 0 ? 210 : 211;
     // Hakama: wide trousers over each leg, flaring to the hem; tabi and geta under them.
-    capsule(L.hip, L.knee, 4.2, 5, M.H);
-    capsule(L.knee, add(L.ankle, [0, 6.5, 0]), 5, 6.6, M.H);
-    capsule(add(L.ankle, [0, 3, 0]), add(L.ankle, [0, 0.5, 0]), 1.8, 1.9, M.t);
-    capsule(L.heel, L.toeP, 2.1, 1.9, M.t);
-    capsule(add(L.heel, [0, -1.8, 0]), add(L.toeP, [0, -1.8, 0]), 1.2, 1.2, M.g);
+    capsule(L.hip, L.knee, 4.6, 4.8, M.H);
+    capsule(L.knee, add(L.ankle, [0, 5.5, 0]), 4.6, 5.2, M.H);
+    capsule(add(L.ankle, [0, 3, 0]), add(L.ankle, [0, 0.5, 0]), 1.6, 1.7, M.t);
+    capsule(L.heel, L.toeP, 1.7, 1.5, M.t);
+    capsule(add(L.heel, [0, -1.6, 0]), add(L.toeP, [0, -1.6, 0]), 1, 1, M.g);
   }
+  group = 0;
   const side = q.TS;
   // The hakama's waist, the kimono's body, the obi.
   slab(add(pelvis, [0, -4, 0]), add(pelvis, [0, 3, 0]), 3, 4.8, 4.8, M.H, side);
+  group = 220;
   slab(add(pelvis, [0, 4, 0]), chest, 3.8, 4.2, 6, M.C, side);
+  group = 0;
   slab(add(pelvis, [0, 2.5, 0]), add(pelvis, [0, 7, 0]), 3.6, 4.6, 4.7, M.o, side);
   capsule(T(chest, 4.6, 0, 6), T(chest, 5.6, 0, -6), 2.2, 1.6, M.R); // red kimono at the chest
   capsule(T(chest, 5.9, 2.2, 7), T(chest, 6.6, -0.3, -6), 0.6, 0.6, M.w); // collar
   capsule(T(chest, 5.9, -2.2, 7), T(chest, 6.6, 0.3, -6), 0.6, 0.6, M.w);
   capsule(arms[0].sh, arms[1].sh, 4, 4, M.C);
   for (const A of arms) {
+    group = A.side > 0 ? 230 : 231;
     capsule(A.sh, A.elbow, 3.4, 2.9, M.C);
     capsule(A.elbow, A.hand, 2.9, 2.2, M.C);
     // The wide kimono sleeve hangs from the arm and trails, its lining red at the cuff.
@@ -857,6 +874,7 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     capsule(add(mid, drop, 1.05), add(top, drop, 1.05), 1.4, 1.4, M.l);
     sphere(A.hand, 1.9, M.d);
   }
+  group = 0;
   // The katana: scabbard through the obi on her left; the blade out when she cuts.
   const mouth = T(pelvis, 6, -6.5, 5), tip = T(pelvis, -26, -8, -9);
   capsule(mouth, tip, 1.1, 0.9, M.K);
@@ -937,11 +955,11 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
     const diff = Math.max(0, nx * Lx + ny * Ly + nz * Lz);
     const rim = Math.pow(1 - Math.max(0, nz), 3) * Math.max(0, -nx * 0.7 - ny * 0.5 + 0.2) * 0.9;
     const z = b.depth[i], pi = b.part[i];
-    const near = (j) => b.mat[j] && (b.depth[j] - z > 2.5 * k || (b.part[j] !== pi && b.depth[j] > z + 0.5 * k));
+    const near = (j) => b.mat[j] && (b.depth[j] - z > 2.5 * k || (b.part[j] !== pi && b.depth[j] > z + 0.25 * k));
     const edge = (c > 0 && near(i - 1)) || (c + 1 < W && near(i + 1)) || (r > 0 && near(i - W)) || (r + 1 < H && near(i + W));
     const lampD = Math.hypot((c + 0.5) * gw - lampS[0], (r + 0.5) * gh - lampS[1]) / k;
     const warm = Math.max(0, 1 - lampD / 30);
-    let s = 0.06 + diff * 0.72 + rim + warm * 0.36 - (b.wy[i] < 10 ? 0.06 : 0);
+    let s = 0.06 + diff * 0.72 + rim + warm * 0.16 - (b.wy[i] < 10 ? 0.06 : 0);
     // The hakama's pleats follow its curve.
     if (key === "H" && Math.floor((nx + 1) * 5) % 2) s *= 0.72;
     if (edge) s *= 0.45;
@@ -971,9 +989,16 @@ function drawMio(g, f, dt, t, cam, mask) {
   if (!b.cache || b.cache.width !== iw || b.cache.height !== ih) {
     b.cache = document.createElement("canvas"); b.cache.width = iw; b.cache.height = ih;
     b.cacheCtx = b.cache.getContext("2d"); b.img = b.cacheCtx.createImageData(iw, ih); b.px = new Uint32Array(b.img.data.buffer);
+    b.box = null;
   }
   const px = b.px;
-  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+  // Only the box she fills now, and the one she filled last frame (to clear it).
+  let c0 = W, c1 = -1, r0 = H, r1 = -1;
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) if (b.key[r * W + c]) { if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r; }
+  const was = b.box || [0, W - 1, 0, H - 1];
+  b.box = [c0, c1, r0, r1];
+  const C0 = Math.min(c0, was[0]), C1 = Math.max(c1, was[1]), R0 = Math.min(r0, was[2]), R1 = Math.max(r1, was[3]);
+  for (let r = Math.max(0, R0); r <= Math.min(H - 1, R1); r++) for (let c = Math.max(0, C0); c <= Math.min(W - 1, C1); c++) {
     const i = r * W + c, key = b.key[i];
     if (!key) { setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0); continue; }
     const pal = PAL[key] || PAL.C;
@@ -981,14 +1006,14 @@ function drawMio(g, f, dt, t, cam, mask) {
     const ss = Math.max(0, Math.min(1, b.shade[i] + (nse - 0.5) * 0.08));
     const lo = pal[0], hi = pal[1];
     const cr = lo[0] + (hi[0] - lo[0]) * ss, cg = lo[1] + (hi[1] - lo[1]) * ss, cb = lo[2] + (hi[2] - lo[2]) * ss;
-    const warm = key === "Y" ? 0 : b.warm[i] * 0.5;
+    const warm = key === "Y" ? 0 : b.warm[i] * 0.22;
     const fr = Math.min(255, cr + warm * 70), fg = Math.min(255, cg + warm * 40), fb = Math.min(255, cb + warm * 5);
     const letters = pal[2];
     const glyph = letters[Math.min(letters.length - 1, Math.floor(Math.sqrt(ss) * letters.length))];
     const base = key === "Y" ? 0 : 0.22 + ss * 0.14;
     setCell(px, iw, atlas, c, r, glyph, fr | 0, fg | 0, fb | 0, cr * base | 0, cg * base | 0, cb * base | 0, key === "Y" ? 0 : 1);
   }
-  b.cacheCtx.putImageData(b.img, 0, 0);
+  if (C1 >= C0 && R1 >= R0) b.cacheCtx.putImageData(b.img, 0, 0, C0 * gw, R0 * gh, (C1 - C0 + 1) * gw, (R1 - R0 + 1) * gh);
   const X = (f.wx - cam.camx - MARGIN_X) * cw * dpr, Y = ((f.wy - cam.camy) / 2 - MARGIN_Y) * ch * dpr;
   const left = Math.round(X - ox), top = Math.round(Y - oy);
   g.save();
@@ -998,7 +1023,7 @@ function drawMio(g, f, dt, t, cam, mask) {
   g.fillStyle = shd; g.fillRect(-1, -1, 2, 2);
   g.restore();
   g.drawImage(b.cache, left, top);
-  if (mask) mask.drawImage(b.cache, left, top);
+  if (mask) { mask.drawImage(b.cache, left, top); holdFigure(left, top, b.cache.width, b.cache.height); }
   // The lantern's glow, and where it is for the pool of light on the ground.
   const lx = left + lampS[0], ly = top + lampS[1], rad = heightPx * 0.6;
   mio.lampPx = [lx, ly, Y];
@@ -1137,7 +1162,7 @@ function drawFigure(g, f, dt, t, cam, mask) {
   g.fillStyle = sh; g.fillRect(-1, -1, 2, 2);
   g.restore();
   g.drawImage(sp.cache, left, top);
-  if (mask) mask.drawImage(sp.cache, left, top);
+  if (mask) { mask.drawImage(sp.cache, left, top); holdFigure(left, top, sp.cache.width, sp.cache.height); }
   if (sp.lamp) {
     const lx = left + (f.mirror ? sp.w - sp.lamp[0] : sp.lamp[0]) * (iw / sp.w), ly = top + sp.lamp[1] * (ih / sp.h);
     const rad = iw * 0.9;
@@ -1197,12 +1222,18 @@ function moment(now) {
 }
 
 // A canvas the size of the screen, cleared, for the figures' silhouettes.
-let maskCtx = null;
+let maskCtx = null, figRect = null;
+// Grows the box that holds the figures drawn this frame.
+function holdFigure(x, y, w, h) {
+  if (!figRect) { figRect = { x0: x, y0: y, x1: x + w, y1: y + h }; return; }
+  figRect.x0 = Math.min(figRect.x0, x); figRect.y0 = Math.min(figRect.y0, y);
+  figRect.x1 = Math.max(figRect.x1, x + w); figRect.y1 = Math.max(figRect.y1, y + h);
+}
 function silhouettes() {
   if (!maskCtx) maskCtx = document.createElement("canvas").getContext("2d");
   const m = maskCtx.canvas;
   if (m.width !== canvas.width || m.height !== canvas.height) { m.width = canvas.width; m.height = canvas.height; }
-  maskCtx.clearRect(0, 0, m.width, m.height);
+  figRect = null;
   return maskCtx;
 }
 
@@ -1224,7 +1255,7 @@ function ease(view, dt) {
   view.camx = eye.x; view.camy = eye.y;
 }
 
-let lastT = 0;
+let lastT = 0, vignette = null;
 function draw(now) {
   requestAnimationFrame(draw);
   const t = now / 1000, dt = Math.min(0.05, lastT ? t - lastT : 1 / 60);
@@ -1246,19 +1277,32 @@ function draw(now) {
     for (const f of view.figs.sort((a, b) => a.wy - b.wy)) drawFigure(ctx, f, dt, t, view, mk);
     // What stands in front of a figure is drawn again over it, see-through, only where it
     // covers her: cut the front layer to the silhouettes, then lay it on.
-    if (world.front) {
-      mk.globalCompositeOperation = "source-in";
-      mk.drawImage(world.frontCanvas, Math.round(ox), Math.round(oy));
-      mk.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 0.62;
-      ctx.drawImage(mk.canvas, 0, 0);
-      ctx.globalAlpha = 1;
+    // Only the box around the figures is touched: the rest of the screen costs nothing.
+    if (figRect) {
+      const x0 = Math.max(0, Math.floor(figRect.x0)), y0 = Math.max(0, Math.floor(figRect.y0));
+      const x1 = Math.min(canvas.width, Math.ceil(figRect.x1)), y1 = Math.min(canvas.height, Math.ceil(figRect.y1));
+      const rw = x1 - x0, rh = y1 - y0;
+      if (world.front && rw > 0 && rh > 0) {
+        const sx = x0 - Math.round(ox), sy = y0 - Math.round(oy);
+        mk.globalCompositeOperation = "source-in";
+        mk.drawImage(world.frontCanvas, sx, sy, rw, rh, x0, y0, rw, rh);
+        mk.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = 0.62;
+        ctx.drawImage(mk.canvas, x0, y0, rw, rh, x0, y0, rw, rh);
+        ctx.globalAlpha = 1;
+      }
+      if (rw > 0 && rh > 0) mk.clearRect(x0, y0, rw, rh);
     }
   }
   const W = canvas.width, H = canvas.height;
-  const v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.32, W / 2, H * 0.55, Math.max(W, H) * 0.75);
-  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.55)");
-  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  if (!vignette || vignette.width !== W || vignette.height !== H) {
+    vignette = document.createElement("canvas"); vignette.width = W; vignette.height = H;
+    const vg = vignette.getContext("2d");
+    const v = vg.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.32, W / 2, H * 0.55, Math.max(W, H) * 0.75);
+    v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.55)");
+    vg.fillStyle = v; vg.fillRect(0, 0, W, H);
+  }
+  ctx.drawImage(vignette, 0, 0);
   if (lost) {
     ctx.fillStyle = "#e8e2f2"; ctx.font = `${16 * grid.dpr}px Georgia, serif`; ctx.textAlign = "center";
     ctx.fillText("The lantern went out. Reload the page to play again.", W / 2, H / 2);
