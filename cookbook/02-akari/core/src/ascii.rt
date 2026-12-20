@@ -49,7 +49,14 @@ pub struct Screen {
     cells: Vec<Cell>,
     sent: Vec<Cell>,
     fresh: bool,
+    /// The camera of the last cells sent to the canvas page, to scroll instead of resending.
+    sent_x: i32,
+    sent_y: i32,
+    sent_tw: i32,
 }
+
+/// A cell the page is not known to have: never `same` as a real one.
+const STALE: Cell = Cell { glyph: 0, fg: color::BLACK, mat: 254, base: color::BLACK };
 
 /// Brighter luma never gives a sparser glyph.
 pub fn ramp(l: u32) -> u32 {
@@ -112,7 +119,12 @@ pub fn glyphs_for(m: u8) -> &'static [u8] {
 
 fn same(a: Cell, b: Cell) -> bool {
     a.glyph == b.glyph && a.fg.r == b.fg.r && a.fg.g == b.fg.g && a.fg.b == b.fg.b && a.mat == b.mat
-        && rgb565(a.base) == rgb565(b.base)
+        && coarse(a.base) == coarse(b.base)
+}
+
+/// The canvas page draws a cell from its material and color alone: the glyph is its own.
+fn same_on_canvas(a: Cell, b: Cell) -> bool {
+    a.mat == b.mat && coarse(a.base) == coarse(b.base)
 }
 
 /// Rounds a channel so that runs of nearly equal colors share one escape.
@@ -125,7 +137,7 @@ impl Screen {
         let cols = crate::num::at_most_us(cols, MAX_COLS);
         let rows = crate::num::at_most_us(rows, MAX_ROWS);
         let blank = Cell { glyph: b' ' as u32, fg: color::BLACK, mat: frame::MAT_SKY, base: color::BLACK };
-        Screen { cols, rows, cells: vec![blank; cols * rows], sent: vec![blank; cols * rows], fresh: true }
+        Screen { cols, rows, cells: vec![blank; cols * rows], sent: vec![blank; cols * rows], fresh: true, sent_x: 0, sent_y: 0, sent_tw: 0 }
     }
 
     pub fn get(&self, col: usize, row: usize) -> Cell {
@@ -144,8 +156,10 @@ impl Screen {
         }
     }
 
-    /// Turns the frame into cells. A vignette darkens the corners, as if seen through the night.
-    pub fn from_frame(&mut self, f: &Frame) {
+    /// Turns the frame into cells. A vignette darkens the corners, as if seen through the night;
+    /// without `vignette` a cell depends only on the world under it, so it scrolls unchanged
+    /// (the canvas page draws its own vignette).
+    pub fn from_frame(&mut self, f: &Frame, vignette: bool) {
         let cols = crate::num::at_most_us(self.cols, MAX_COLS);
         let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
         let mut row = 0;
@@ -166,7 +180,7 @@ impl Screen {
                 let d = (dx * dx + dy * dy) / 256;
                 let mat = f.mat_at(col, row * 2);
                 let figure = mat == frame::MAT_FIGURE || f.mat_at(col, row * 2 + 1) == frame::MAT_FIGURE;
-                let v = if figure { 255 } else if d > 300 { 190 } else if d > 180 { 255 - (d as u32 - 180) * 65 / 120 } else { 255 };
+                let v = if figure || !vignette { 255 } else if d > 300 { 190 } else if d > 180 { 255 - (d as u32 - 180) * 65 / 120 } else { 255 };
                 let avg = color::scale(avg, v);
                 // Glyph: mostly the mean, a little of the brightest pixel, so thin lights show.
                 let l = (color::luma(avg) * 3 + peak * v / 255) / 4;
@@ -300,15 +314,32 @@ impl Screen {
     /// `F0 cols:u16 rows:u16 cam_x:u32 cam_y:u32 tw:u8`, where the camera is biased by
     /// `num::COORD` so it is never negative; then for each changed span of a row
     /// `F1 row:u16 col:u16 n:u16` and `n` cells of `mat:u8 color:u16` (RGB 565); then `F2`.
+    ///
+    /// When the camera moved by whole cells since the last frame, `F5 dx:u16 dy:u16` (biased
+    /// by 32768) comes first: the page scrolls what it has by that many cells, and only the
+    /// cells that differ from the scrolled picture are sent.
     pub fn encode_canvas(&mut self, out: &mut Vec<u8>, cam_x: i32, cam_y: i32, tw: i32) {
         let cols = crate::num::at_most_us(self.cols, MAX_COLS);
         let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
+        let (cx, cy, tz) = (crate::num::coord(cam_x), crate::num::coord(cam_y), crate::num::zoom(tw));
+        let (dx, dy) = (cx - crate::num::coord(self.sent_x), cy - crate::num::coord(self.sent_y));
+        let scrolled = !self.fresh && tz == self.sent_tw && (dx != 0 || dy != 0)
+            && dy % 2 == 0 && dx > -256 && dx < 256 && dy > -512 && dy < 512;
         out.push(0xF0);
         push_u16(out, cols as u32);
         push_u16(out, rows as u32);
         push_u32(out, (crate::num::coord(cam_x) + crate::num::COORD) as u32);
         push_u32(out, (crate::num::coord(cam_y) + crate::num::COORD) as u32);
         out.push(crate::num::zoom(tw) as u8);
+        if scrolled {
+            self.scroll_sent(dx, dy / 2);
+            out.push(0xF5);
+            push_u16(out, (dx + 32768) as u32);
+            push_u16(out, (dy / 2 + 32768) as u32);
+        }
+        self.sent_x = cx;
+        self.sent_y = cy;
+        self.sent_tw = tz;
         let mut row = 0;
         while row < rows {
             let start = row * cols;
@@ -317,7 +348,7 @@ impl Screen {
             let mut col = 0;
             while col < cols {
                 let i = start + col;
-                if i < self.cells.len() && i < self.sent.len() && (self.fresh || !same(self.cells[i], self.sent[i])) {
+                if i < self.cells.len() && i < self.sent.len() && (self.fresh || !same_on_canvas(self.cells[i], self.sent[i])) {
                     if first == cols {
                         first = col;
                     }
@@ -346,6 +377,34 @@ impl Screen {
         }
         out.push(0xF2);
         self.fresh = false;
+    }
+
+    /// Moves what the page is known to have by `(dc, dr)` cells, as the page will: the cell
+    /// at `(c, r)` becomes the one that was at `(c + dc, r + dr)`.
+    fn scroll_sent(&mut self, dc: i32, dr: i32) {
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
+        let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
+        let (dc, dr) = (crate::num::clamp(dc, -2000, 2000), crate::num::clamp(dr, -2000, 2000));
+        let mut moved: Vec<Cell> = Vec::new();
+        let mut r: usize = 0;
+        while r < rows {
+            let mut c: usize = 0;
+            while c < cols {
+                let sr = r as i32 + dr;
+                let sc = c as i32 + dc;
+                let mut cell = STALE;
+                if sr >= 0 && sc >= 0 {
+                    let j = slot(cols, rows, sc as usize, sr as usize);
+                    if j < self.sent.len() {
+                        cell = self.sent[j];
+                    }
+                }
+                moved.push(cell);
+                c += 1;
+            }
+            r += 1;
+        }
+        self.sent = moved;
     }
 
     /// Makes the next `encode` redraw everything, for example after a resize.
@@ -420,13 +479,19 @@ pub fn push_sprite(out: &mut Vec<u8>, id: u8, rows: &[&[u8]]) {
     }
 }
 
-/// Where the figures are this frame: `F4 n:u8` then for each `id:u8 mirror:u8 x:u32 y:u32`,
+/// Where the figures are this frame: `F4 n:u8 reach:u16` (how far Mio's lantern lights, in
+/// 1/16 of a voxel) then for each `id:u8 mirror:u8 x:u32 y:u32`,
 /// biased by `num::COORD` like the camera.
 pub fn push_figure(out: &mut Vec<u8>, id: u8, mirror: bool, x: i32, y: i32) {
     out.push(id);
     out.push(if mirror { 1 } else { 0 });
     push_u32(out, (crate::num::coord(x) + crate::num::COORD) as u32);
     push_u32(out, (crate::num::coord(y) + crate::num::COORD) as u32);
+}
+
+/// A color in 12 bits: changes finer than this are not worth sending to the canvas page.
+fn coarse(c: Rgb) -> u32 {
+    (c.r as u32 / 16) * 256 + (c.g as u32 / 16) * 16 + c.b as u32 / 16
 }
 
 /// A color in 16 bits: 5 of red, 6 of green, 5 of blue.

@@ -103,7 +103,18 @@ function connect() {
 // F4 n (id mirror x:u32 y:u32)*n (where the figures stand). Cues: ESC ] 7701 ; text BEL.
 const COORD = 1 << 20;
 const scene = { cols: 0, rows: 0, mat: new Uint8Array(0), rgb: new Uint32Array(0), camx: 0, camy: 0, tw: 32,
-  dirty: null, fresh: false };
+  dirty: null, lo: null, hi: null, fresh: false, shiftX: 0, shiftY: 0 };
+// Marks cells `lo..=hi` of a row to be set again; `markAll` marks everything.
+function markSpan(row, lo, hi) {
+  if (!scene.dirty || row >= scene.rows) return;
+  scene.dirty[row] = 1;
+  scene.lo[row] = Math.min(scene.lo[row], lo);
+  scene.hi[row] = Math.max(scene.hi[row], Math.min(scene.cols - 1, hi));
+}
+function markAll() {
+  if (!scene.dirty) return;
+  scene.dirty.fill(1); scene.lo.fill(0); scene.hi.fill(scene.cols - 1);
+}
 const sprites = {};
 let figures = [];
 // The game sends 15 frames a second; the page shows 60 by drawing a moment slightly in the
@@ -112,6 +123,26 @@ const keys = [];
 const TICK = 66;
 const DELAY = 110;
 let pending = new Uint8Array(0);
+
+function scrollScene(dc, dr) {
+  const { cols, rows } = scene;
+  if (!cols) return;
+  const mat = new Uint8Array(cols * rows), rgb = new Uint32Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    const sr = r + dr;
+    if (sr < 0 || sr >= rows) continue;
+    const c0 = Math.max(0, -dc), c1 = Math.min(cols, cols - dc);
+    if (c1 <= c0) continue;
+    mat.set(scene.mat.subarray(sr * cols + c0 + dc, sr * cols + c1 + dc), r * cols + c0);
+    rgb.set(scene.rgb.subarray(sr * cols + c0 + dc, sr * cols + c1 + dc), r * cols + c0);
+  }
+  scene.mat = mat; scene.rgb = rgb;
+  // Cells not yet set would land in the wrong place: set everything again (rare).
+  let pendingRows = false;
+  for (let r = 0; r < rows; r++) if (scene.dirty[r]) { pendingRows = true; break; }
+  scene.shiftX += dc; scene.shiftY += dr;
+  if (pendingRows) markAll();
+}
 
 function feed(chunk) {
   const buf = new Uint8Array(pending.length + chunk.length);
@@ -129,7 +160,9 @@ function feed(chunk) {
         scene.mat = new Uint8Array(cols * rows);
         scene.rgb = new Uint32Array(cols * rows);
         scene.dirty = new Uint8Array(rows);
-        scene.dirty.fill(1);
+        scene.lo = new Int32Array(rows); scene.hi = new Int32Array(rows);
+        scene.shiftX = scene.shiftY = 0;
+        markAll();
       }
       scene.camx = u32(i + 5) - COORD; scene.camy = u32(i + 9) - COORD; scene.tw = buf[i + 13];
       i += 14;
@@ -145,8 +178,14 @@ function feed(chunk) {
           scene.rgb[at] = ((((c >> 11) & 31) * 255 / 31) << 16) | ((((c >> 5) & 63) * 255 / 63) << 8) | ((c & 31) * 255 / 31);
         }
       }
-      if (scene.dirty && row < scene.dirty.length) scene.dirty[row] = 1;
+      markSpan(row, col, col + n - 1);
       i = k;
+    } else if (b === 0xF5) {
+      // The camera moved by whole cells: scroll what we have, the game sends only the rest.
+      if (i + 5 > buf.length) break;
+      const dc = u16(i + 1) - 32768, dr = u16(i + 3) - 32768;
+      scrollScene(dc, dr);
+      i += 5;
     } else if (b === 0xF2) {
       scene.fresh = true;
       i += 1;
@@ -157,11 +196,12 @@ function feed(chunk) {
       sprites[id] = prepareSprite(id, w, h, buf.slice(i + 6, i + 6 + w * h));
       i += 6 + w * h;
     } else if (b === 0xF4) {
-      if (i + 2 > buf.length) break;
+      if (i + 4 > buf.length) break;
       const n = buf[i + 1];
-      if (i + 2 + n * 10 > buf.length) break;
+      if (i + 4 + n * 10 > buf.length) break;
+      scene.reach = u16(i + 2);
       const list = [];
-      for (let j = 0, k = i + 2; j < n; j++, k += 10) {
+      for (let j = 0, k = i + 4; j < n; j++, k += 10) {
         if (buf[k]) list.push({ id: buf[k], mirror: !!buf[k + 1], x: u32(k + 2) - COORD, y: u32(k + 6) - COORD });
       }
       figures = list;
@@ -173,7 +213,7 @@ function feed(chunk) {
       keys.push({ t: at, camx: scene.camx, camy: scene.camy,
         figs: list.map((f) => ({ id: f.id, who: f.id >= 3 ? 1 : 0, mirror: f.mirror, wx: f.x + scene.camx, wy: f.y + scene.camy })) });
       if (keys.length > 4) keys.shift();
-      i += 2 + n * 10;
+      i += 4 + n * 10;
     } else if (b === 0x1B) {
       if (i + 1 >= buf.length) break;
       if (buf[i + 1] !== 0x5D) { i += 1; continue; }
@@ -280,10 +320,10 @@ function layout() {
   grid.cols = Math.min(1600, Math.ceil(grid.w / grid.cw) + 2 * MARGIN_X);
   grid.rows = Math.min(400, Math.ceil(grid.h / grid.ch) + 2 * MARGIN_Y);
   grid.atlas = makeAtlas(gw, gh);
-  const fw = Math.max(3, Math.round(gw * 0.45)), fh = Math.max(5, Math.round(gh * 0.42));
+  const fw = Math.max(3, Math.round(gw * 0.38)), fh = Math.max(5, Math.round(gh * 0.36));
   grid.figAtlas = makeAtlas(fw, fh);
   for (const id in sprites) sprites[id].cache = null;
-  if (scene.dirty) scene.dirty.fill(1);
+  markAll();
   send("1", JSON.stringify({ columns: grid.cols, rows: grid.rows }));
   send("0", new Uint8Array([0x91 + grid.zoomIndex]));
 }
@@ -295,6 +335,8 @@ const world = { canvas: document.createElement("canvas"), ink: null, inkCanvas: 
 world.ctx = world.canvas.getContext("2d");
 world.inkCtx = world.inkCanvas.getContext("2d");
 world.paintCtx = world.paint.getContext("2d");
+world.soft = document.createElement("canvas");
+world.softCtx = world.soft.getContext("2d");
 world.frontCanvas = document.createElement("canvas");
 world.frontCtx = world.frontCanvas.getContext("2d");
 
@@ -310,23 +352,39 @@ function typesetWorld() {
     world.frontCanvas.width = iw; world.frontCanvas.height = ih;
     world.front = world.frontCtx.createImageData(iw, ih);
     world.fpx = new Uint32Array(world.front.data.buffer);
-    scene.dirty.fill(1);
+    markAll();
+    scene.shiftX = scene.shiftY = 0;
   }
   const px = world.px, fpx = world.fpx;
   // Cells nearer than a figure are flagged by the game (high bit of the material); they go
   // to a second layer too, drawn see-through over the figures.
   let c = 0, r = 0, front = false;
+  const spans = [];
   const cell = (g, fr, fg, fb, br, bg, bb, ba) => {
     setCell(px, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
     if (front) setCell(fpx, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
     else setCell(fpx, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0);
   };
+  // Scroll the layers on the GPU, as the game scrolled what it knows we have.
+  if (scene.shiftX || scene.shiftY) {
+    for (const g of [world.inkCtx, world.frontCtx]) {
+      g.save();
+      g.globalCompositeOperation = "copy";
+      g.drawImage(g.canvas, -scene.shiftX * atlas.gw, -scene.shiftY * atlas.gh);
+      g.restore();
+    }
+    scene.shiftX = scene.shiftY = 0;
+  }
   let top = rows, bottom = -1;
   for (r = 0; r < rows; r++) {
     if (!scene.dirty[r]) continue;
     scene.dirty[r] = 0;
+    const lo = Math.max(0, scene.lo[r]), hi = Math.min(cols - 1, scene.hi[r]);
+    scene.lo[r] = cols; scene.hi[r] = -1;
+    if (hi < lo) continue;
     top = Math.min(top, r); bottom = r;
-    for (c = 0; c < cols; c++) {
+    spans.push(r, lo, hi);
+    for (c = lo; c <= hi; c++) {
       const i = r * cols + c, raw = mat[i], col = rgb[i];
       front = raw !== 255 && (raw & 128) !== 0;
       const m = raw === 255 ? 255 : raw & 127;
@@ -367,9 +425,11 @@ function typesetWorld() {
       cell(set[gi], q(R), q(G), q(B), R * dark | 0, G * dark | 0, B * dark | 0, 1);
     }
   }
-  if (bottom >= top) {
-    world.inkCtx.putImageData(world.ink, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
-    world.frontCtx.putImageData(world.front, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
+  // Only the cells set now: the rest of the layer was scrolled, not set again.
+  for (let k = 0; k < spans.length; k += 3) {
+    const r = spans[k], lo = spans[k + 1], hi = spans[k + 2];
+    world.inkCtx.putImageData(world.ink, 0, 0, lo * atlas.gw, r * atlas.gh, (hi - lo + 1) * atlas.gw, atlas.gh);
+    world.frontCtx.putImageData(world.front, 0, 0, lo * atlas.gw, r * atlas.gh, (hi - lo + 1) * atlas.gw, atlas.gh);
   }
   composeWorld();
 }
@@ -390,10 +450,15 @@ function composeWorld() {
     d[p] = c >> 16; d[p + 1] = (c >> 8) & 255; d[p + 2] = c & 255; d[p + 3] = 255;
   }
   world.paintCtx.putImageData(img, 0, 0);
+  // A soft painting without a blur filter (slow on large canvases): shrink, then stretch.
+  const sw = Math.max(1, cols >> 2), sh = Math.max(1, rows >> 2);
+  if (world.soft.width !== sw || world.soft.height !== sh) { world.soft.width = sw; world.soft.height = sh; }
+  world.softCtx.imageSmoothingEnabled = true;
+  world.softCtx.drawImage(world.paint, 0, 0, sw, sh);
   g.save();
-  g.imageSmoothingEnabled = true;
-  g.filter = `blur(${(cw * dpr * 1.4).toFixed(1)}px) brightness(0.5) saturate(0.9)`;
-  g.drawImage(world.paint, 0, 0, cols * cw * dpr, rows * ch * dpr);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.globalAlpha = 0.5;
+  g.drawImage(world.soft, 0, 0, cols * cw * dpr, rows * ch * dpr);
   g.restore();
   g.fillStyle = "rgba(6, 26, 30, 0.25)";
   g.fillRect(0, 0, W, H);
@@ -462,8 +527,10 @@ function composeWorld() {
 // the inside of a shape is fuller, and the lantern warms what is near it.
 const PAL = {
   h: [[12, 10, 26], [118, 108, 196], ".:;ijtfzZSHM"],
-  S: [[44, 8, 18], [255, 112, 112], ".:;irsxzZS2HNM"],
-  R: [[44, 8, 18], [255, 112, 112], ".:;irsxzZS2HNM@"],
+  S: [[40, 8, 14], [220, 80, 78], ".:;irsxzZS2HNM"],
+  R: [[40, 8, 14], [220, 80, 78], ".:;irsxzZS2HNM@"],
+  C: [[8, 10, 18], [128, 138, 170], ".:;irsxzZS2HNM"],
+  l: [[60, 8, 12], [230, 70, 64], ".:;+x#"],
   p: [[96, 54, 66], [255, 218, 232], ".+x*o&%@"],
   o: [[62, 40, 14], [255, 214, 120], ".:;xjZ8#@"],
   c: [[40, 20, 10], [210, 124, 60], ".:+#"],
@@ -488,17 +555,19 @@ const PAL = {
   q: [[30, 24, 20], [170, 140, 96], "/|\\"],
   a: [[120, 20, 24], [240, 60, 60], "=-"],
   d: [[40, 28, 30], [168, 126, 112], ".:;+jx"],
-  H: [[12, 14, 34], [104, 116, 196], ".:;i|lHN"],
+  H: [[8, 10, 20], [96, 104, 140], ".:;i|lHN"],
   G: [[6, 8, 20], [50, 56, 110], "|!"],
-  F: [[14, 20, 60], [120, 150, 255], ".:;irsxzZS"],
+  F: [[70, 6, 10], [255, 92, 76], ".:;irsxzZS"],
   K: [[6, 6, 10], [96, 88, 120], ".:-=#"],
   j: [[20, 20, 40], [160, 160, 200], "x+#"],
   T: [[30, 80, 210], [200, 244, 255], "*~^"],
   r: [[170, 30, 40], [240, 60, 70], "~"],
 };
-const RIGID = new Set("sebmocwfutgnzkqadKjG");
+const RIGID = new Set("sebmocwfutgnzkqadKj");
 const LAMP = new Set("Lxy");
-const CLOTH = { S: 1.5, R: 1, p: 1, h: 1.5, W: 0.6, T: 1.4, F: 2.2, H: 0.7 };
+// How far each streaming part flies, against the body's cloth (1). Body cloth shares one
+// field, so the coat, sleeves and hakama move together and never tear apart.
+const STREAM = { h: 1.6, F: 2.3, T: 1.4 };
 // Height in voxel widths of each drawing, and where its feet are (fraction of its width).
 const FIGURE_SIZE = { 1: [1.55, 0.45], 2: [1.55, 0.45], 3: [0.68, 0.55], 4: [0.68, 0.55] };
 // What moves with each character from frame to frame: cloth, lantern, walk cycle.
@@ -514,6 +583,7 @@ function prepareSprite(id, w, h, letters) {
   }
   // Light per point: depth inside the shape, a rim on the moon side, the lantern's warmth.
   const shade = new Float32Array(w * h), warm = new Float32Array(w * h);
+  const q = Math.max(1, Math.round(w / (kon ? 84 : 96)));
   const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? null : key[y * w + x];
   let lx = -1, ly = -1, ln = 0;
   for (let i = 0; i < w * h; i++) if (key[i] === "L") { lx += i % w; ly += (i / w) | 0; ln++; }
@@ -521,14 +591,17 @@ function prepareSprite(id, w, h, letters) {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const k = key[y * w + x];
     if (!k) continue;
+    // Measured in units of the design (drawings have `q` points a unit).
     let inside = 0;
-    for (let r = 1; r <= 4; r++) if (at(x - r, y) === k && at(x + r, y) === k && at(x, y - r) === k && at(x, y + r) === k) inside++;
-    const rim = (!at(x - 1, y) || !at(x - 1, y - 1) || !at(x, y - 1)) ? 0.32 : (at(x - 1, y) !== k || at(x, y - 1) !== k) ? 0.12 : 0;
-    const under = (!at(x + 1, y) || !at(x, y + 1)) ? -0.12 : 0;
-    const fold = Math.sin(x * 0.55 + y * 0.08) * 0.08;
-    let s = 0.4 + inside * 0.06 + rim + under + fold - (y / h) * 0.14;
+    for (let r = 1; r <= 4; r++) { const d = r * q; if (at(x - d, y) === k && at(x + d, y) === k && at(x, y - d) === k && at(x, y + d) === k) inside++; }
+    const edge = (dx, dy) => !at(x + dx, y + dy);
+    const rim = (edge(-q, 0) || edge(-q, -q) || edge(0, -q) || edge(-1, 0) || edge(0, -1)) ? 0.42
+      : (at(x - q, y) !== k || at(x, y - q) !== k) ? 0.14 : 0;
+    const under = (edge(q, 0) || edge(0, q)) ? -0.16 : 0;
+    const fold = Math.sin(x / q * 0.55 + y / q * 0.08) * 0.07;
+    let s = 0.26 + inside * 0.05 + rim + under + fold - (y / h) * 0.12;
     if (ln) {
-      const d = Math.hypot(x - lx, (y - ly) * 0.9);
+      const d = Math.hypot(x - lx, (y - ly) * 0.9) / q;
       warm[y * w + x] = Math.max(0, 1 - d / 62);
       s += warm[y * w + x] * 0.35;
     }
@@ -598,13 +671,14 @@ function drawFigure(g, f, dt, t, cam) {
   const links = st.chain;
   const clothShift = (y, k) => {
     // The ponytail and scarf start higher than the shoulders.
-    const from = k === "h" || k === "F" || k === "T" ? sp.h * 0.18 : shoulder;
+    const from = k in STREAM ? sp.h * 0.18 : shoulder;
     if (y < from) return 0;
+
     const u = Math.max(0, (y - from) / (sp.h - from)) * (links.length - 1);
     const i = Math.min(links.length - 2, Math.floor(u)), fr = u - i;
     const base = links[i].x * (1 - fr) + links[i + 1].x * fr;
     const ripple = Math.sin(t * 6.2 - y * 0.22) * 0.5 * (u / (links.length - 1));
-    return (base * (u / (links.length - 1)) + ripple) * (CLOTH[k] || 1);
+    return (base * (u / (links.length - 1)) + ripple) * (STREAM[k] || 1) * (sp.w / (f.who ? 84 : 96));
   };
   for (let r = 0; r < rows; r++) {
     const y = (r + 0.5) * uy, yi = Math.min(sp.h - 1, y | 0);
@@ -616,18 +690,25 @@ function drawFigure(g, f, dt, t, cam) {
       let sx = x;
       if (!k || !RIGID.has(k)) {
         k = null;
-        if (sp.lamp && y > sp.lamp[1] - 16) {
-          const lsx = x - st.sway.a * (y - (sp.lamp[1] - 16)) * (f.mirror ? -1 : 1);
+        const pivot = sp.lamp ? sp.lamp[1] - 16 * (sp.w / 96) : 0;
+        if (sp.lamp && y > pivot) {
+          const lsx = x - st.sway.a * (y - pivot) * (f.mirror ? -1 : 1);
           const lk = sp.key[yi * sp.w + Math.max(0, Math.min(sp.w - 1, lsx | 0))];
           if (lk && LAMP.has(lk)) { k = lk; sx = lsx; }
         }
         if (!k) {
-          for (const ck of ["F", "S", "h", "H", "R"]) {
-            const shift = clothShift(y, ck) * (f.mirror ? -1 : 1);
-            const xx = x + shift;
+          // Body cloth in front; the scarf and ponytail, behind, fly further.
+          const look = (ck) => {
+            const xx = x + clothShift(y, ck) * (f.mirror ? -1 : 1);
             const kk = xx >= 0 && xx < sp.w ? sp.key[yi * sp.w + (xx | 0)] : null;
-            if (kk && !RIGID.has(kk) && !LAMP.has(kk) && (kk === ck || (ck === "R" && kk in PAL))) { k = kk; sx = xx; break; }
-          }
+            return kk && !RIGID.has(kk) && !LAMP.has(kk) ? [kk, xx] : null;
+          };
+          let hit = look("C");
+          if (hit && hit[0] in STREAM) hit = null;
+          if (!hit) { const h2 = look("F"); if (h2 && h2[0] === "F") hit = h2; }
+          if (!hit) { const h3 = look("h"); if (h3 && (h3[0] === "h" || h3[0] === "T")) hit = h3; }
+          if (!hit && f.who) { const h4 = look("T"); if (h4) hit = h4; }
+          if (hit) { k = hit[0]; sx = hit[1]; }
         }
       }
       if (!k) { setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0); continue; }
@@ -667,6 +748,28 @@ function drawFigure(g, f, dt, t, cam) {
   }
 }
 
+// Mio's lantern lights the ground around her: a warm, flickering pool, flattened like the
+// ground seen from above, as wide as the game says the lantern reaches.
+function lanternLight(g, view, t) {
+  const mio = view.figs.find((f) => f.who === 0);
+  if (!mio || !scene.reach) return;
+  const dpr = grid.dpr, cw = grid.cw, ch = grid.ch;
+  const X = (mio.wx - view.camx - MARGIN_X) * cw * dpr + (mio.mirror ? -1 : 1) * scene.tw * 0.35 * cw * dpr;
+  const Y = ((mio.wy - view.camy) / 2 - MARGIN_Y) * ch * dpr;
+  const voxels = scene.reach / 16;
+  const rx = voxels * scene.tw * 0.75 * cw * dpr;
+  const flicker = 0.9 + 0.06 * Math.sin(t * 13.1) + 0.04 * Math.sin(t * 29.7 + 1);
+  g.save();
+  g.translate(X, Y); g.scale(1, 0.62);
+  g.globalCompositeOperation = "lighter";
+  const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+  gr.addColorStop(0, `rgba(255,170,90,${0.34 * flicker})`);
+  gr.addColorStop(0.35, `rgba(255,140,70,${0.16 * flicker})`);
+  gr.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = gr; g.fillRect(-rx, -rx, rx * 2, rx * 2);
+  g.restore();
+}
+
 // ---------------------------------------------------------------- the frame
 // The camera and figures at `now - DELAY`, between the keyframes around that moment.
 function moment(now) {
@@ -704,6 +807,7 @@ function draw(now) {
     const ox = (scene.camx - view.camx - MARGIN_X) * grid.cw * grid.dpr;
     const oy = ((scene.camy - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
     ctx.drawImage(world.canvas, Math.round(ox), Math.round(oy));
+    lanternLight(ctx, view, t);
     for (const f of view.figs.sort((a, b) => a.wy - b.wy)) drawFigure(ctx, f, dt, t, view);
     // What stands in front of the figures, see-through, so they show behind it.
     if (world.front) {

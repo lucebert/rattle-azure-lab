@@ -328,6 +328,7 @@ fn main() {
             screen.encode_canvas(&mut out, cam.x, cam.y, cam.tw);
             out.push(0xF4);
             out.push(2);
+            ascii::push_u16(&mut out, g.lantern_reach() as u32);
             let mut k = 0;
             while k < 2 {
                 let fig = g.figures[k];

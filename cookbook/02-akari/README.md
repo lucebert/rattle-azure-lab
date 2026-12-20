@@ -73,5 +73,10 @@ everything that is seen; the page sets it in glyphs, the way Cinder Vigil does:
   the distance walked so feet don't slide;
 - zoom scales the cells (the page asks the game for 32 or 16 pixel voxels), so the world and
   the figures keep their proportions at every zoom.
+- when the camera moves by whole cells, the game says so first (`F5`) and both sides scroll
+  what they have: only the edges that come into view and the cells that really changed are
+  sent and set again. On the canvas page a cell depends only on the world under it (no
+  vignette from the game, and Mio's lantern pool is painted by the page), so a walk costs a
+  few thousand cells a frame, not the whole screen.
 
 The haiku and the HUD are HTML captions sent by the game as OSC 7701 cues.

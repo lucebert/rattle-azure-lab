@@ -463,7 +463,9 @@ impl Game {
             i += 1;
         }
         let flicker = (color::hash(self.time / 2, 1, 2) % 30) as u32;
-        if self.phase != TITLE {
+        // On the canvas page Mio's lantern is light the page paints, following her: lit by
+        // the game, it would change most of the picture at every step and flicker.
+        if self.phase != TITLE && !self.canvas {
             ls.push(Light {
                 x: coord(self.mio.x16) + 4,
                 y: coord(self.mio.y16) - 4,
@@ -515,6 +517,10 @@ impl Game {
         self.cam = Camera { x: (coord(self.cam.x) * 5 + want.x * 3) / 8, y: (coord(self.cam.y) * 5 + want.y * 3) / 8, tw };
         if self.time < 2 || self.cam.tw != tw {
             self.cam = want;
+        }
+        // On the canvas page a cell is two pixels tall: an even camera scrolls by whole cells.
+        if self.canvas {
+            self.cam = Camera { x: self.cam.x, y: coord(self.cam.y) / 2 * 2, tw: self.cam.tw };
         }
         let cam = self.cam;
 
@@ -597,11 +603,14 @@ impl Game {
             } else {
                 iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
             }
-            let lx = if self.mio_left { mx - iso::scaled(8, cam) } else { mx + iso::scaled(7, cam) };
-            iso::glow(f, lx, my - iso::scaled(8, cam), iso::scaled(10, cam), color::rgb(255, 200, 110), 130);
+            // On the canvas page the lantern's halo is painted, following her between frames.
+            if !self.canvas {
+                let lx = if self.mio_left { mx - iso::scaled(8, cam) } else { mx + iso::scaled(7, cam) };
+                iso::glow(f, lx, my - iso::scaled(8, cam), iso::scaled(10, cam), color::rgb(255, 200, 110), 130);
+            }
         }
 
-        s.from_frame(f);
+        s.from_frame(f, !self.canvas);
         if self.canvas {
             // The page draws Mio about 1.6 voxels tall with her lantern held out, Kon 0.7.
             let tw = crate::num::zoom(cam.tw);
@@ -611,6 +620,13 @@ impl Game {
         if !self.web {
             self.overlay(s);
         }
+    }
+
+    /// How far Mio's lantern reaches, in 1/16 of a voxel; zero on the title.
+    pub fn lantern_reach(&self) -> i32
+        ensures { pos 0 ≤ℤ result }
+    {
+        if self.phase == TITLE { 0 } else { clamp(self.radius, 0, 4096) }
     }
 
     /// The camera of the last frame drawn.
