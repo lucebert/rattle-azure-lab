@@ -25,7 +25,7 @@ const headings = [["right", 0], ["down", Math.PI / 2], ["up", -Math.PI / 2], ["l
 const rows = [];
 for (const [name, yaw] of headings) {
   reset(yaw);
-  const speed = 73; // units a second, as she walks in the game
+  const speed = 184; // units a second, as she walks in the game
   for (let i = 0; i < 60; i++) buildMio(1 / 60, i / 60, Math.cos(yaw) * speed / 60, Math.sin(yaw) * speed / 60, k, CELL_W, CELL_H);
   const row = [];
   for (let f = 0; f < 6; f++) {

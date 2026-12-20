@@ -646,7 +646,7 @@ const WORLD_SP = 0.5; // the world's view: ground z shows at half scale on scree
 const CHAR_PITCH = 0.36, CP = Math.cos(CHAR_PITCH), SP = Math.sin(CHAR_PITCH); // a lower view for her
 const MATS = "CHRtgowvdhFKjuBLxyakqsY";
 const MAT = {}; for (let i = 0; i < MATS.length; i++) MAT[MATS[i]] = i + 1;
-const STEP = 28; // a step, in units
+const STEP = 40; // a stride, in units
 const mio = {
   yaw: 0.3, yawSet: false, dist: 0, last: null, speed: 0, walk: 0, attack: -1, trail: [],
   hair: rope(5, 4), scarfA: rope(7, 4.5), scarfB: rope(6, 4.5), lamp: rope(3, 3.5),
@@ -730,21 +730,25 @@ function poseMio(dt, t, mx, mz) {
   const breathe = Math.sin(t * 2.1) * 0.4;
   const lunge = atk >= 0 && atk < 0.45 ? smooth01(atk / 0.12) * (1 - smooth01((atk - 0.3) / 0.15)) : 0;
 
-  // Legs: each foot goes to and fro on a sine, half a cycle apart, and is lifted while it
-  // comes forward. Under a long coat only the shins and feet show, so the rhythm is what reads.
+  // A ninja's run: low, leaning in, long strides. Each foot goes to and fro on a sine, half a
+  // cycle apart; on its way back it pushes off and the heel kicks up behind her, on its way
+  // forward the knee drives high. The foot is on the ground only around the moment it passes
+  // under her, so she flies between strides.
   const legs = [1, -1].map((side) => {
     const ph = cyc * 2 * Math.PI + (side > 0 ? 0 : Math.PI);
     let fwd = Math.sin(ph) * STEP / 2 * w;
-    const lift = Math.max(0, Math.cos(ph)) * 5 * w * Math.max(0, Math.sin(ph + 1.2));
-    const toe = -Math.max(0, Math.cos(ph)) * 0.5 * w;
+    const c = Math.cos(ph), sn = Math.sin(ph);
+    // Coming forward (cos > 0): high, most when it passes under her; behind her: the heel kick.
+    const lift = (Math.max(0, c) * (9 + 7 * Math.max(0, -sn)) + Math.max(0, -sn) * Math.max(0, -c) * 3) * w;
+    const toe = (Math.max(0, c) * -0.9 + Math.max(0, -sn) * 0.5) * w;
     if (side > 0) fwd += lunge * 9;
     return { side, p: ph, fwd, lift, toe };
   });
-  // The hips sink a little when the feet are spread, and lean over the foot that carries her.
+  // The hips are lowest as a foot takes her weight under her, highest in flight.
   const gait = Math.sin(cyc * 2 * Math.PI);
-  const bob = -w * 1.6 * Math.abs(gait) + breathe * 0.3 - lunge * 4;
-  const pelvis = P(lunge * 3, Math.cos(cyc * 2 * Math.PI) * 0.9 * w, 47 + bob);
-  const lean = 2 * w + lunge * 4;
+  const bob = w * (2.2 * Math.abs(gait) - 4.5) + breathe * 0.3 - lunge * 4;
+  const pelvis = P(lunge * 3 + 2 * w, Math.cos(cyc * 2 * Math.PI) * 0.6 * w, 47 + bob);
+  const lean = 8 * w + lunge * 4;
   const chest = T(pelvis, lean, 0, 15 + breathe), neck = T(pelvis, lean * 1.3, 0, 22 + breathe);
   const head = T(pelvis, lean * 1.45 + 0.8, 0, 27.5 + breathe);
   for (const L of legs) {
@@ -766,8 +770,10 @@ function poseMio(dt, t, mx, mz) {
     rh = add(T(chest, 0, 0, -4), bd, 14);
     blade = { from: add(rh, bd, -6), to: add(rh, bd, 38), dir: bd };
   }
-  const swingL = gait * 7 * w; // left arm forward with the right leg
-  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 8) : add(T(shoulder(-1), swingL, -3, -21), [0, Math.abs(swingL) * 0.15, 0]);
+  // Running, the free arm streams straight back behind her; standing, it hangs.
+  const swingL = gait * 2.5 * w;
+  const lh = atk >= 0 && atk < 0.45 ? T(pelvis, 4, -9, 8)
+    : lerp3(T(shoulder(-1), 0, -3, -21), T(shoulder(-1), -19 + swingL, -5, -9), w);
   const arms = [[1, rh], [-1, lh]].map(([side, hand]) => {
     const sh = shoulder(side);
     const elbow = ik(sh, hand, 12, 11.5, [-TF[0] + TS[0] * side * 0.5, -0.2, -TF[2] + TS[2] * side * 0.5]);
@@ -893,8 +899,8 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   // The coat: one surface from the waist to below the knees, open in front. Each side of it
   // follows its leg, so the hem swings with the stride; it trails as she walks, and ripples.
   {
-    const lf = legs[0].fwd, rf = legs[1].fwd, hem = 13, top = pelvis[1] + 3, gap = 0.32 + 0.08 * w;
-    const trailBack = -Math.min(5, mio.speed / 22);
+    const lf = legs[0].fwd, rf = legs[1].fwd, hem = 15 + 4 * w, top = pelvis[1] + 3, gap = 0.32 + 0.12 * w;
+    const trailBack = -Math.min(12, mio.speed / 15);
     group = 240;
     sheet(40, 14, (u, v) => {
       const a = gap + u * (Math.PI * 2 - 2 * gap); // 0 is straight ahead; the opening is in front
@@ -959,7 +965,7 @@ function buildMio(dt, t, mx, mz, k, gw, gh) {
   sphere(head, 5, M.v);
   // The sugegasa: a cone, tilted down to the front, low over the face.
   {
-    const R = 19, hh = 8, tilt = 0.18 + 0.04 * w;
+    const R = 19, hh = 8, tilt = 0.18 + 0.2 * w;
     const top = add(head, [0, 6.5, 0]);
     const fw = [F[0] * Math.cos(tilt), -Math.sin(tilt), F[2] * Math.cos(tilt)];
     const up = [F[0] * Math.sin(tilt), Math.cos(tilt), F[2] * Math.sin(tilt)];
