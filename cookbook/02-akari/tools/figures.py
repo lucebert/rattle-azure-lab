@@ -53,73 +53,78 @@ class Canvas:
 
 
 def mio(step):
-    """Mio, three-quarter view facing right, about 5.5 heads tall: 96 x 152."""
+    """Mio as a wandering samurai, three-quarter view facing right: 96 x 152.
+
+    A wide straw sugegasa shades her face; a scarf and a long ponytail stream behind her; a
+    katana rides at her hip; red kimono over indigo hakama; the lantern on its pole.
+    """
     c = Canvas(96, 152)
     s = 1 if step else 0
-    # Long hair down the back, behind everything.
-    c.poly([(26, 22), (40, 14), (44, 40), (40, 70), (34, 96), (24, 100), (20, 80), (22, 50)], 'h')
-    # Far sleeve: a long furisode sleeve hanging from the far shoulder.
-    c.poly([(30, 52), (40, 50), (42, 76), (38, 118), (24, 122), (20, 112), (24, 80)], 'S')
-    # The kimono: narrow at the shoulders, a gentle A-line to the hem.
-    c.poly([(32, 50), (56, 50), (60, 78), (63, 112), (66, 140), (28 + s, 140), (28, 112), (30, 78)], 'R')
-    # The obi, and its bow at the back.
-    c.poly([(30, 76), (60, 76), (61, 90), (29, 90)], 'o', only='R')
-    c.line((30, 80), (61, 80), 0.9, 'c', only='o')
-    c.line((30, 86), (61, 86), 0.9, 'c', only='o')
-    c.ellipse(24, 80, 7, 6, 'o', angle=-0.4)
-    c.ellipse(22, 90, 5, 8, 'o', angle=0.3)
-    c.ellipse(27, 84, 3, 3, 'c')
-    # Collar: a white V, the near side over the far one.
-    c.line((40, 50), (47, 66), 1.6, 'w')
-    c.line((52, 50), (46, 66), 1.6, 'w')
-    # Near arm, bent forward, its sleeve draping down from the forearm.
-    c.poly([(50, 52), (58, 54), (66, 74), (62, 80), (54, 70)], 'S')
-    c.poly([(54, 70), (66, 74), (64, 104), (56, 108), (50, 96)], 'S')
-    c.ellipse(66, 76, 3.2, 3, 's')
-    # The pole, from the hand forward and up, and the lantern hanging from its tip.
-    c.line((64, 80), (88, 54), 1.1, 'n')
+    # Behind everything: the ponytail and the scarf's tail, both flying back.
+    c.poly([(36, 26), (42, 30), (34, 48), (22, 64), (12, 70), (16, 58), (26, 42)], 'h')
+    c.poly([(40, 46), (44, 52), (30, 60), (14, 70), (4, 74), (10, 64), (24, 54)], 'F')
+    # The katana's scabbard, slung through the obi, its end sweeping back.
+    c.line((60, 84), (12, 104), 2.2, 'K')
+    c.line((14, 103), (10, 105), 2.4, 'u')
+    # Far sleeve.
+    c.poly([(30, 52), (40, 50), (42, 76), (38, 112), (24, 116), (20, 106), (24, 80)], 'S')
+    # Kimono top, then the hakama: wide pleated trousers, flaring to the ground.
+    c.poly([(32, 50), (56, 50), (60, 78), (61, 90), (29, 90), (30, 78)], 'R')
+    c.poly([(29, 88), (61, 88), (68, 140), (54 + s, 141), (47, 112), (40, 141), (24 - s, 140)], 'H')
+    for (x0, x1) in ((36, 31), (44, 42), (52, 56), (58, 64)):
+        c.line((x0, 92), (x1, 138), 0.55, 'G', only='H')
+    # The obi, with the katana's hilt and guard crossing it.
+    c.poly([(29, 78), (61, 78), (62, 90), (28, 90)], 'o', only='RH')
+    c.line((29, 82), (62, 82), 0.8, 'c', only='o')
+    c.line((29, 87), (62, 87), 0.8, 'c', only='o')
+    c.ellipse(60, 84, 1.6, 3.4, 'u')
+    c.line((61, 83), (74, 77), 1.7, 'j')
+    c.ellipse(74.5, 76.8, 1.4, 1.4, 'u')
+    # Collar, and the scarf wound at the neck.
+    c.line((40, 52), (47, 68), 1.5, 'w')
+    c.line((52, 52), (46, 68), 1.5, 'w')
+    c.ellipse(46, 48, 9, 4.2, 'F')
+    # Near arm, its sleeve draping from the forearm, the hand on the pole.
+    c.poly([(50, 52), (58, 54), (66, 72), (62, 78), (54, 70)], 'S')
+    c.poly([(54, 70), (66, 72), (64, 98), (56, 102), (50, 92)], 'S')
+    c.ellipse(66, 75, 3.2, 3, 's')
+    # Sakura on the kimono and the sleeves only.
+    for (fx, fy) in ((30, 60), (36, 70), (58, 62), (26, 98), (32, 88), (58, 92), (60, 84), (34, 106), (54, 76)):
+        for a in range(5):
+            ang = a * 2 * math.pi / 5 - math.pi / 2
+            c.ellipse(fx + 2.0 * math.cos(ang), fy + 2.0 * math.sin(ang), 1.4, 1.4, 'p', only='RS')
+    # The pole and the lantern hanging from its tip.
+    c.line((64, 78), (88, 52), 1.1, 'n')
     sway = 1 if step else 0
-    c.line((88, 54), (88 + sway, 66), 0.6, 'n')
-    lx, ly = 88 + sway, 78
+    c.line((88, 52), (88 + sway, 64), 0.6, 'n')
+    lx, ly = 88 + sway, 76
     c.ellipse(lx, ly, 7.5, 11, 'L')
     for k in range(-2, 3):
         c.line((lx - 7, ly + k * 4), (lx + 7, ly + k * 4), 0.5, 'x', only='L')
     c.poly([(lx - 5, ly - 13), (lx + 5, ly - 13), (lx + 5, ly - 10), (lx - 5, ly - 10)], 'x')
     c.poly([(lx - 5, ly + 10), (lx + 5, ly + 10), (lx + 5, ly + 13), (lx - 5, ly + 13)], 'x')
     c.ellipse(lx, ly + 1, 3, 4.5, 'y', only='Lx')
-    # Sakura on the kimono and the sleeves.
-    for (fx, fy) in ((36, 100), (52, 118), (42, 130), (58, 96), (30, 60), (34, 108), (60, 132),
-                     (26, 104), (32, 92), (58, 90), (60, 100)):
-        for a in range(5):
-            ang = a * 2 * math.pi / 5 - math.pi / 2
-            c.ellipse(fx + 2.2 * math.cos(ang), fy + 2.2 * math.sin(ang), 1.5, 1.5, 'p', only='RS')
-    # Feet: white tabi on geta, one forward when mid-step.
-    for (fx, fy) in (((36, 140), (50, 140)) if not step else ((33, 139), (55, 141))):
+    # Feet: tabi on geta, one forward mid-step, under the hakama's hem.
+    for (fx, fy) in (((32, 140), (56, 140)) if not step else ((28, 139), (60, 141))):
         c.ellipse(fx, fy + 3, 5, 3, 't')
         c.poly([(fx - 6, fy + 6), (fx + 7, fy + 6), (fx + 7, fy + 9), (fx - 6, fy + 9)], 'g')
         c.line((fx - 1, fy + 3), (fx + 3, fy + 4), 0.7, 'z', only='t')
-    # Neck and head.
-    c.poly([(42, 40), (49, 40), (49, 52), (42, 52)], 's')
-    c.ellipse(45, 27, 13, 15, 's')
-    # Hair over the head: the crown, bangs cut in strands, a lock before the ear.
-    c.ellipse(40, 20, 13, 12, 'h')
-    c.poly([(30, 20), (55, 13), (57, 23), (54, 21), (51, 25), (48, 20), (45, 24), (41, 20)], 'h')
-    c.poly([(36, 24), (40, 24), (39, 46), (35, 44)], 'h')
-    # A bun on top, with a kanzashi: a flower and dangling charms.
-    c.ellipse(38, 10, 9, 7, 'h')
-    for a in range(6):
-        ang = a * math.pi / 3
-        c.ellipse(29 + 3 * math.cos(ang), 10 + 3 * math.sin(ang), 2.2, 2.2, 'f')
-    c.ellipse(29, 10, 1.6, 1.6, 'u')
-    for k in range(3):
-        c.line((27 + k * 2 - s, 13), (26 + k * 2 - s, 22 + k * 2), 0.5, 'u')
-        c.ellipse(26 + k * 2 - s, 23 + k * 2, 1.2, 1.2, 'f')
-    # The face: an eye with a highlight, a brow, a blush, a mouth.
-    c.ellipse(52, 29, 2.2, 3.2, 'e', only='s')
-    c.ellipse(52.6, 27.8, 0.9, 0.9, 'y', only='e')
-    c.line((49, 24.5), (55, 25), 0.6, 'h', only='s')
-    c.ellipse(53, 35, 2.5, 1.4, 'b', only='s')
-    c.line((54, 38.5), (56, 38), 0.6, 'm', only='s')
+    # Neck and head: the face in the hat's shade, a glint in the eye.
+    c.poly([(42, 38), (49, 38), (49, 50), (42, 50)], 'd')
+    c.ellipse(46, 30, 11, 12.5, 's')
+    c.poly([(30, 18), (60, 18), (60, 31), (30, 31)], 'd', only='s')
+    c.ellipse(37, 27, 9, 9, 'h')
+    c.poly([(44, 26), (49, 26), (45, 36), (42, 34)], 'h', only='sd')
+    c.ellipse(52, 31, 1.8, 2.6, 'e', only='sd')
+    c.ellipse(52.6, 30.2, 0.8, 0.8, 'y', only='e')
+    c.ellipse(53, 36.5, 2.2, 1.2, 'b', only='s')
+    c.line((54, 39.5), (56, 39), 0.6, 'm', only='s')
+    # The sugegasa: a wide, shallow cone of woven straw with a red band.
+    c.poly([(47, 3), (79, 21), (74, 24), (47, 26), (20, 24), (15, 21)], 'k')
+    c.ellipse(47, 22, 32, 3.8, 'k')
+    for k in range(-5, 6):
+        c.line((47, 4), (47 + k * 6, 23), 0.35, 'q', only='k')
+    c.line((32, 14.5), (62, 14.5), 1.0, 'a', only='kq')
     return c.rows()
 
 

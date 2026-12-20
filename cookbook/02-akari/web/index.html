@@ -295,6 +295,8 @@ const world = { canvas: document.createElement("canvas"), ink: null, inkCanvas: 
 world.ctx = world.canvas.getContext("2d");
 world.inkCtx = world.inkCanvas.getContext("2d");
 world.paintCtx = world.paint.getContext("2d");
+world.frontCanvas = document.createElement("canvas");
+world.frontCtx = world.frontCanvas.getContext("2d");
 
 function typesetWorld() {
   const { cols, rows, mat, rgb } = scene;
@@ -305,20 +307,33 @@ function typesetWorld() {
     world.inkCanvas.width = iw; world.inkCanvas.height = ih;
     world.ink = world.inkCtx.createImageData(iw, ih);
     world.px = new Uint32Array(world.ink.data.buffer);
+    world.frontCanvas.width = iw; world.frontCanvas.height = ih;
+    world.front = world.frontCtx.createImageData(iw, ih);
+    world.fpx = new Uint32Array(world.front.data.buffer);
     scene.dirty.fill(1);
   }
-  const px = world.px;
+  const px = world.px, fpx = world.fpx;
+  // Cells nearer than a figure are flagged by the game (high bit of the material); they go
+  // to a second layer too, drawn see-through over the figures.
+  let c = 0, r = 0, front = false;
+  const cell = (g, fr, fg, fb, br, bg, bb, ba) => {
+    setCell(px, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
+    if (front) setCell(fpx, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
+    else setCell(fpx, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0);
+  };
   let top = rows, bottom = -1;
-  for (let r = 0; r < rows; r++) {
+  for (r = 0; r < rows; r++) {
     if (!scene.dirty[r]) continue;
     scene.dirty[r] = 0;
     top = Math.min(top, r); bottom = r;
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c, m = mat[i], col = rgb[i];
+    for (c = 0; c < cols; c++) {
+      const i = r * cols + c, raw = mat[i], col = rgb[i];
+      front = raw !== 255 && (raw & 128) !== 0;
+      const m = raw === 255 ? 255 : raw & 127;
       const R = col >> 16, G = (col >> 8) & 255, B = col & 255;
       const kind = m >> 2, face = m & 3;
       if (m === 0 || m === 255 || (m >= 4 && face === 1 && FLAT.has(kind))) {
-        setCell(px, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0);
+        cell(" ", 0, 0, 0, 0, 0, 0, 0);
         continue;
       }
       const lum = (2 * R + 5 * G + B) / 8;
@@ -327,7 +342,7 @@ function typesetWorld() {
         // Stars, the moon and glowing sprites: bright letters, no backing.
         const set = m === 1 ? " .+*" : " .:oO@";
         const g = set[Math.min(set.length - 1, Math.floor((lum / 255) * set.length * 1.1))];
-        setCell(px, iw, atlas, c, r, g, Math.min(255, R * 1.2), Math.min(255, G * 1.2), Math.min(255, B * 1.2), 0, 0, 0, 0);
+        cell(g, Math.min(255, R * 1.2), Math.min(255, G * 1.2), Math.min(255, B * 1.2), 0, 0, 0, 0);
         continue;
       }
       // A bevel: brighter than the cell to the left and above means an edge that catches light.
@@ -336,7 +351,7 @@ function typesetWorld() {
       const up = r > 0 && mat[i - cols] !== 0 ? lumAt(i - cols) : lum * 0.6;
       // Contours: where the material changes, the top and left edges catch the light and the
       // bottom and right ones fall into shadow, so shapes read as drawn.
-      const other = (j) => mat[j] !== m;
+      const other = (j) => (mat[j] & 127) !== m;
       const lit = (c > 0 && other(i - 1)) || (r > 0 && other(i - cols));
       const shadowed = (c + 1 < cols && other(i + 1)) || (r + 1 < rows && other(i + cols));
       const bevel = Math.max(-0.22, Math.min(0.32, (lum - (left + up) / 2) / 80)) + (lit ? 0.3 : 0) - (shadowed ? 0.18 : 0);
@@ -349,10 +364,13 @@ function typesetWorld() {
       const q = (x) => Math.max(0, Math.min(255, Math.round((x * f + 14) / 8) * 8));
       // The backing is the shape itself, dark, so glyphs sit on a painted form.
       const dark = GLOWING.has(kind) ? 0.45 : 0.3;
-      setCell(px, iw, atlas, c, r, set[gi], q(R), q(G), q(B), R * dark | 0, G * dark | 0, B * dark | 0, 1);
+      cell(set[gi], q(R), q(G), q(B), R * dark | 0, G * dark | 0, B * dark | 0, 1);
     }
   }
-  if (bottom >= top) world.inkCtx.putImageData(world.ink, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
+  if (bottom >= top) {
+    world.inkCtx.putImageData(world.ink, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
+    world.frontCtx.putImageData(world.front, 0, 0, 0, top * atlas.gh, iw, (bottom - top + 1) * atlas.gh);
+  }
   composeWorld();
 }
 
@@ -392,7 +410,7 @@ function composeWorld() {
     const wy = (r + camr) / LY | 0;
     const shift = wy & 1 ? 1 : 0; // staggered rows, so the lattice doesn't read as a grid
     for (let c = (LX - ox) % LX + shift; c < cols; c += LX) {
-      const i = r * cols + c, m = mat[i], kind = m >> 2;
+      const i = r * cols + c, m = mat[i] & 127, kind = m >> 2;
       if (m < 4 || (m & 3) !== 1 || !FLAT.has(kind)) continue;
       const wx = (c + scene.camx) / LX | 0;
       const h = hash(wx, wy);
@@ -423,7 +441,7 @@ function composeWorld() {
   let n = 0;
   for (let r = 1; r < rows && n < 260; r += 3) {
     for (let c = 1; c < cols && n < 260; c += 3) {
-      const i = r * cols + c, m = mat[i], kind = m >> 2;
+      const i = r * cols + c, m = mat[i] & 127, kind = m >> 2;
       if (!(m >= 4 && GLOWING.has(kind))) continue;
       const col = rgb[i], R = col >> 16, G = (col >> 8) & 255, B = col & 255;
       const x = (c + 0.5) * cw * dpr, y = (r + 0.5) * ch * dpr;
@@ -464,12 +482,23 @@ const PAL = {
   f: [[120, 40, 70], [255, 168, 206], "*o@"],
   u: [[120, 80, 20], [255, 222, 124], ":!|"],
   W: [[60, 66, 92], [255, 255, 255], ".:;+xzZ#@"],
+  // The samurai: straw hat and its weave, red band, shaded face, hakama and its pleats,
+  // scarf, scabbard, hilt.
+  k: [[40, 34, 30], [250, 236, 196], ".:,;/txwWmM#@"],
+  q: [[30, 24, 20], [170, 140, 96], "/|\\"],
+  a: [[120, 20, 24], [240, 60, 60], "=-"],
+  d: [[40, 28, 30], [168, 126, 112], ".:;+jx"],
+  H: [[12, 14, 34], [104, 116, 196], ".:;i|lHN"],
+  G: [[6, 8, 20], [50, 56, 110], "|!"],
+  F: [[14, 20, 60], [120, 150, 255], ".:;irsxzZS"],
+  K: [[6, 6, 10], [96, 88, 120], ".:-=#"],
+  j: [[20, 20, 40], [160, 160, 200], "x+#"],
   T: [[30, 80, 210], [200, 244, 255], "*~^"],
   r: [[170, 30, 40], [240, 60, 70], "~"],
 };
-const RIGID = new Set("sebmocwfutgnz");
+const RIGID = new Set("sebmocwfutgnzkqadKjG");
 const LAMP = new Set("Lxy");
-const CLOTH = { S: 1.5, R: 1, p: 1, h: 1.2, W: 0.6, T: 1.4 };
+const CLOTH = { S: 1.5, R: 1, p: 1, h: 1.5, W: 0.6, T: 1.4, F: 2.2, H: 0.7 };
 // Height in voxel widths of each drawing, and where its feet are (fraction of its width).
 const FIGURE_SIZE = { 1: [1.55, 0.45], 2: [1.55, 0.45], 3: [0.68, 0.55], 4: [0.68, 0.55] };
 // What moves with each character from frame to frame: cloth, lantern, walk cycle.
@@ -568,8 +597,10 @@ function drawFigure(g, f, dt, t, cam) {
   const shoulder = sp.h * (f.who ? 0.3 : 0.32);
   const links = st.chain;
   const clothShift = (y, k) => {
-    if (y < shoulder && k !== "h" && k !== "T") return 0;
-    const u = Math.max(0, (y - shoulder) / (sp.h - shoulder)) * (links.length - 1);
+    // The ponytail and scarf start higher than the shoulders.
+    const from = k === "h" || k === "F" || k === "T" ? sp.h * 0.18 : shoulder;
+    if (y < from) return 0;
+    const u = Math.max(0, (y - from) / (sp.h - from)) * (links.length - 1);
     const i = Math.min(links.length - 2, Math.floor(u)), fr = u - i;
     const base = links[i].x * (1 - fr) + links[i + 1].x * fr;
     const ripple = Math.sin(t * 6.2 - y * 0.22) * 0.5 * (u / (links.length - 1));
@@ -591,7 +622,7 @@ function drawFigure(g, f, dt, t, cam) {
           if (lk && LAMP.has(lk)) { k = lk; sx = lsx; }
         }
         if (!k) {
-          for (const ck of ["S", "h", "R"]) {
+          for (const ck of ["F", "S", "h", "H", "R"]) {
             const shift = clothShift(y, ck) * (f.mirror ? -1 : 1);
             const xx = x + shift;
             const kk = xx >= 0 && xx < sp.w ? sp.key[yi * sp.w + (xx | 0)] : null;
@@ -674,6 +705,12 @@ function draw(now) {
     const oy = ((scene.camy - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
     ctx.drawImage(world.canvas, Math.round(ox), Math.round(oy));
     for (const f of view.figs.sort((a, b) => a.wy - b.wy)) drawFigure(ctx, f, dt, t, view);
+    // What stands in front of the figures, see-through, so they show behind it.
+    if (world.front) {
+      ctx.globalAlpha = 0.5;
+      ctx.drawImage(world.frontCanvas, Math.round(ox), Math.round(oy) + 0);
+      ctx.globalAlpha = 1;
+    }
   }
   const W = canvas.width, H = canvas.height;
   const v = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.32, W / 2, H * 0.55, Math.max(W, H) * 0.75);

@@ -79,6 +79,8 @@ pub struct Figure {
     pub mirror: bool,
     pub x: i32,
     pub y: i32,
+    /// Its depth, to find what stands in front of it.
+    pub d: u16,
 }
 
 pub const FIG_NONE: u8 = 0;
@@ -94,7 +96,41 @@ pub fn push_drawings(out: &mut Vec<u8>) {
     crate::ascii::push_sprite(out, FIG_KON_B, &crate::art::KON_HI_B);
 }
 
-const NO_FIGURE: Figure = Figure { id: FIG_NONE, mirror: false, x: 0, y: 0 };
+const NO_FIGURE: Figure = Figure { id: FIG_NONE, mirror: false, x: 0, y: 0, d: 0 };
+
+/// Flags the cells over a figure's box, `w` by `h` frame pixels above its feet, that are
+/// nearer than the figure: the canvas page draws them see-through over it. The flag is the
+/// high bit of the material.
+fn mark_in_front(f: &Frame, s: &mut Screen, fig: Figure, w: i32, h: i32) {
+    if fig.id == FIG_NONE {
+        return;
+    }
+    let (x, y) = (coord(fig.x), coord(fig.y));
+    // Voxels are at most 32 pixels wide, so boxes fit in 64 x 64.
+    let (w, h) = (clamp(w, 0, 64), clamp(h, 0, 64));
+    let fw = at_most_us(f.w, frame::MAX_W) as i32;
+    let fh = at_most_us(f.h, frame::MAX_H) as i32;
+    let mut j: u32 = 0;
+    while j < 64 {
+        let py = y - h + j as i32;
+        if (j as i32) < h && py >= 0 && py < fh {
+            let mut i: u32 = 0;
+            while i < 64 {
+                let px = x - w / 2 + i as i32;
+                if (i as i32) < w && px >= 0 && px < fw && f.depth_at(px as usize, py as usize) > fig.d {
+                    let (col, row) = (px as usize / crate::ascii::CW, py as usize / crate::ascii::CH);
+                    let mut c = s.get(col, row);
+                    if c.mat >= 4 && c.mat < 128 {
+                        c.mat = c.mat + 128;
+                        s.set(col, row, c);
+                    }
+                }
+                i += 1;
+            }
+        }
+        j += 1;
+    }
+}
 
 #[derive(Drop)]
 pub struct Game {
@@ -545,7 +581,7 @@ impl Game {
             let kon_step = !at_rest(&self.kon) && (self.time / 3) % 2 == 0;
             let kon_frame: &[&[u8]] = if kon_step { &KON_B } else { &KON_A };
             if self.canvas {
-                self.figures[1] = Figure { id: if kon_step { FIG_KON_B } else { FIG_KON_A }, mirror: self.kon_left, x: kx, y: ky };
+                self.figures[1] = Figure { id: if kon_step { FIG_KON_B } else { FIG_KON_A }, mirror: self.kon_left, x: kx, y: ky, d: kd };
             } else {
                 iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left, cam);
             }
@@ -557,7 +593,7 @@ impl Game {
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
             if self.canvas {
                 let step = walking && (self.time / 3) % 2 == 0;
-                self.figures[0] = Figure { id: if step { FIG_MIO_B } else { FIG_MIO_A }, mirror: self.mio_left, x: mx, y: my - iso::scaled(bob, cam) };
+                self.figures[0] = Figure { id: if step { FIG_MIO_B } else { FIG_MIO_A }, mirror: self.mio_left, x: mx, y: my - iso::scaled(bob, cam), d: md };
             } else {
                 iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
             }
@@ -566,6 +602,12 @@ impl Game {
         }
 
         s.from_frame(f);
+        if self.canvas {
+            // The page draws Mio about 1.6 voxels tall with her lantern held out, Kon 0.7.
+            let tw = crate::num::zoom(cam.tw);
+            mark_in_front(f, s, self.figures[0], tw * 3 / 2, tw * 17 / 10);
+            mark_in_front(f, s, self.figures[1], tw, tw * 4 / 5);
+        }
         if !self.web {
             self.overlay(s);
         }
