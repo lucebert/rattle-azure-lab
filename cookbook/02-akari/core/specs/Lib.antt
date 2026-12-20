@@ -1,0 +1,34 @@
+-- The vocabulary of Akari's gameplay contracts.
+
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleGenerated.Prelude use inl, inr, Bool, List, true, pos, ℤ, ◌≤ℤ◌, ◌<ℤ◌, ◌+ℤ◌, ◌*ℤ◌, ◌≡◌
+from Rattle.core.specs.Sequences.Slice use HasAt
+from Rattle.core.specs.Sequences.Array use All
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set
+from native.List use set
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use subst, sym
+
+-- An actor may stand on tile (x, y): it is in the world, and the walk map, which holds the
+-- world's 64 x 64 columns row by row, says so at its cell.
+abbrev pub Standable : List Bool → ℤ → ℤ → Type 0
+Standable walk x y =
+  (pos 0 ≤ℤ x) × (x <ℤ pos 64) × (pos 0 ≤ℤ y) × (y <ℤ pos 64)
+  × ((cell : ℕ) × (pos cell ≡ (y *ℤ pos 64) +ℤ x) × HasAt walk cell true)
+
+mod _ {A : Type 0} where
+  -- Putting an element that holds into a list where all hold keeps them all holding.
+  pub all_set : (P : A → Type 0) (list : List A) (i : ℕ) (v : A) → All P list → P v
+      → (k : ℕ) (x : A) → HasAt (set list i v) k x → P x
+  all_set P list i v every pv k x found = elim (at_set list i k v found) [
+    | inl same ↦ subst P (sym same.1) pv
+    | inr other ↦ every k x other.1
+  ]
+
+  -- So does pushing one.
+  pub all_push : (P : A → Type 0) (list : List A) (v : A) → All P list → P v
+      → (k : ℕ) (x : A) → HasAt (list ++ [ v ]) k x → P x
+  all_push P [] v _ pv zero x found = subst P (grind only found) pv
+  all_push _ [] _ _ _ (suc _) _ found = absurd (grind only found)
+  all_push _ (_ ∷ _) _ every _ zero x found = every zero x found
+  all_push P (_ ∷ rest) v every pv (suc k) x found = all_push P rest v (λ i y f. every (suc i) y f) pv k x found

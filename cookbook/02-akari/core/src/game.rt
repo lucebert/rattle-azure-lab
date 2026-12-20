@@ -10,6 +10,8 @@ use crate::light::Light;
 use crate::scenes::{self, Scene};
 use crate::world;
 
+ghost { from Rattle.core.specs.Sequences.Array use All };
+
 pub const TITLE: u8 = 0;
 pub const INTRO: u8 = 1;
 pub const PLAY: u8 = 2;
@@ -141,6 +143,9 @@ pub struct Game {
     pub time: u32,
     phase_time: u32,
     scene: Scene,
+    /// Where an actor may stand: for each of the world's 64 x 64 columns, row by row, whether
+    /// it is walkable. Built once from the world, which never changes after.
+    walk: Vec<bool>,
     mio: Actor,
     kon: Actor,
     wisps: Vec<Wisp>,
@@ -171,6 +176,11 @@ pub struct Game {
     /// The game invariant, numbers part: the lantern stays within R_MIN..=R_MAX (64..=224)
     /// and the bell's cooldown within 0..=BELL_COOLDOWN (40).
     ghost bounds: { (pos 64 ≤ℤ radius) × (radius ≤ℤ pos 224) × (bell_cooldown ≤ 40) },
+    /// The game invariant, ground part: Mio, Kon and every wisp stand on a walkable tile.
+    ghost standing: {
+        specs.Standable walk mio.tx mio.ty × specs.Standable walk kon.tx kon.ty
+        × All (λ w. specs.Standable walk w.a.tx w.a.ty) wisps
+    },
 }
 
 fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
@@ -179,14 +189,52 @@ fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
 }
 
 #[total]
+/// An actor standing at the center of tile `(x, y)`, which it may stand on.
+fn actor_on(w: &world::World, walk: &Vec<bool>, x: i32, y: i32) -> Actor
+    requires { specs.Standable walk.now x y }
+    ensures { (result.tx ≡ x) × (result.ty ≡ y) }
+{
+    Actor { tx: x, ty: y, x16: x * 16 + 8, y16: y * 16 + 8, z16: (w.ground(x, y) + 1) * 16 }
+}
+
+/// The walk map of a world: for each of its 64 x 64 columns, row by row, whether an actor may
+/// stand there.
+#[total]
+fn walk_map(w: &world::World) -> Vec<bool> {
+    let mut m = Vec::new();
+    let mut i: usize = 0;
+    while i < 4096 {
+        m.push(w.walkable((i % 64) as i32, (i / 64) as i32));
+        i += 1;
+    }
+    m
+}
+
+/// Puts back wisp `j`, which stands on a walkable tile: all of them still do.
+#[total]
+fn put_wisp(wisps: &mut Vec<Wisp>, walk: &Vec<bool>, j: usize, w: Wisp)
+    requires {
+        specs.Standable walk.now w.a.tx w.a.ty × All (λ v. specs.Standable walk.now v.a.tx v.a.ty) wisps.old
+    }
+    ensures { All (λ v. specs.Standable walk.now v.a.tx v.a.ty) wisps.new }
+    ensures { length wisps.new ≡ length wisps.old }
+{
+    if j < wisps.len() {
+        wisps[j] = w;
+    }
+}
+
+#[total]
 fn approach(v: i32, target: i32, step: i32) -> i32 {
     let (v, target, step) = (coord(v), coord(target), clamp(step, 0, 64));
     if v < target - step { v + step } else if v > target + step { v - step } else { target }
 }
 
-/// Moves an actor's drawn position toward the center of its tile.
+/// Moves an actor's drawn position toward the center of its tile; its tile stays.
 #[total]
-fn glide(a: &mut Actor, w: &world::World, step: i32) {
+fn glide(a: &mut Actor, w: &world::World, step: i32)
+    ensures { (a.new.tx ≡ a.old.tx) × (a.new.ty ≡ a.old.ty) }
+{
     a.x16 = approach(a.x16, tile(a.tx) * 16 + 8, step);
     a.y16 = approach(a.y16, tile(a.ty) * 16 + 8, step);
     a.z16 = approach(a.z16, (w.ground(a.tx, a.ty) + 1) * 16, step);
@@ -218,9 +266,12 @@ fn eighths(q: i32) -> i32 {
 }
 
 /// Moves an actor by `(vx, vy)` sixteenths if the tile ahead, a little beyond its feet, can
-/// be stepped on. Says whether it moved.
+/// be stepped on. Says whether it moved. Proved: it only ever stands on walkable tiles.
 #[total]
-fn try_walk(a: &mut Actor, w: &world::World, vx: i32, vy: i32) -> bool {
+fn try_walk(a: &mut Actor, w: &world::World, walk: &Vec<bool>, vx: i32, vy: i32) -> bool
+    requires { specs.Standable walk.now a.old.tx a.old.ty }
+    ensures { specs.Standable walk.now a.new.tx a.new.ty }
+{
     if vx == 0 && vy == 0 {
         return false;
     }
@@ -231,11 +282,11 @@ fn try_walk(a: &mut Actor, w: &world::World, vx: i32, vy: i32) -> bool {
     let py = y16 + (if vy > 0 { 5 } else if vy < 0 { -5 } else { 0 });
     let (mx, my) = (tile(a.tx), tile(a.ty));
     let (ax, ay) = (tile(px >> 4), tile(py >> 4));
-    if (ax != mx || ay != my) && !can_step(w, mx, my, ax, ay) {
+    if (ax != mx || ay != my) && !can_step(w, walk, mx, my, ax, ay) {
         return false;
     }
     let (nx, ny) = (tile(x16 >> 4), tile(y16 >> 4));
-    if (nx != mx || ny != my) && !can_step(w, mx, my, nx, ny) {
+    if (nx != mx || ny != my) && !can_step(w, walk, mx, my, nx, ny) {
         return false;
     }
     a.x16 = x16;
@@ -251,9 +302,24 @@ fn at_rest(a: &Actor) -> bool {
 
 /// Can one step from `(x, y)` to `(nx, ny)`: walkable, at most one voxel up or down, and no
 /// cutting between two blocked corners.
+/// Says whether an actor may stand on tile `(x, y)` of a walk map.
 #[total]
-fn can_step(w: &world::World, x: i32, y: i32, nx: i32, ny: i32) -> bool {
-    if !w.walkable(nx, ny) {
+fn open(walk: &Vec<bool>, x: i32, y: i32) -> bool
+    ensures { (result ≡ true) → specs.Standable walk.now x y }
+{
+    if x >= 0 && x < 64 && y >= 0 && y < 64 {
+        let i = (y as usize) * 64 + (x as usize);
+        i < walk.len() && walk[i]
+    } else {
+        false
+    }
+}
+
+#[total]
+fn can_step(w: &world::World, walk: &Vec<bool>, x: i32, y: i32, nx: i32, ny: i32) -> bool
+    ensures { (result ≡ true) → specs.Standable walk.now nx ny }
+{
+    if !open(walk, nx, ny) {
         return false;
     }
     let dz = w.ground(nx, ny) - w.ground(x, y);
@@ -261,29 +327,40 @@ fn can_step(w: &world::World, x: i32, y: i32, nx: i32, ny: i32) -> bool {
         return false;
     }
     if nx != x && ny != y {
-        return w.walkable(nx, y) || w.walkable(x, ny);
+        return open(walk, nx, y) || open(walk, x, ny);
     }
     true
 }
 
 impl Game {
-    pub fn new() -> Game {
+    /// A new game, or none if the scene gives Mio no walkable tile to start on. Proved: it
+    /// starts with everyone on walkable ground (the type's invariant).
+    pub fn new() -> Option<Game> {
         let scene = scenes::kawabe();
-        let (sx, sy) = (tile(scene.spawn.0), tile(scene.spawn.1));
-        let mio = actor_at(&scene.world, sx, sy);
-        let kon = actor_at(&scene.world, sx + 1, sy + 1);
+        let walk = walk_map(&scene.world);
+        let (sx, sy) = (scene.spawn.0, scene.spawn.1);
+        if !open(&walk, sx, sy) {
+            return None;
+        }
+        let mio = actor_on(&scene.world, &walk, sx, sy);
+        // Kon starts beside Mio, or on her tile if that one is not walkable.
+        let (kx, ky) = if sx < 63 && sy < 63 && open(&walk, sx + 1, sy + 1) { (sx + 1, sy + 1) } else { (sx, sy) };
+        let kon = actor_on(&scene.world, &walk, kx, ky);
+        // Wisps the scene puts on tiles that cannot be stood on are left out.
         let mut wisps = Vec::new();
         let mut i = 0;
         while i < scene.wisps.len() {
             let (wx, wy) = scene.wisps[i];
-            wisps.push(Wisp { a: actor_at(&scene.world, wx, wy), state: IDLE, rise: 0, order: 0 });
+            if open(&walk, wx, wy) {
+                wisps.push(Wisp { a: actor_on(&scene.world, &walk, wx, wy), state: IDLE, rise: 0, order: 0 });
+            }
             i += 1;
         }
         let mut trail = Vec::new();
         let mut k = 0;
         while k < TRAIL {
-            // Kon starts beside Mio and waits there until she walks.
-            trail.push(if k == 0 { (sx, sy) } else { (sx + 1, sy + 1) });
+            // Kon waits where he starts until she walks.
+            trail.push(if k == 0 { (sx, sy) } else { (kx, ky) });
             k += 1;
         }
         let mut floats = Vec::new();
@@ -292,11 +369,12 @@ impl Game {
             floats.push(scene.floats[j]);
             j += 1;
         }
-        Game {
+        Some(Game {
             phase: TITLE,
             time: 0,
             phase_time: 0,
             scene,
+            walk,
             mio,
             kon,
             wisps,
@@ -319,7 +397,7 @@ impl Game {
             canvas: false,
             figures: [NO_FIGURE, NO_FIGURE],
             events: Vec::new(),
-        }
+        })
     }
 
     /// One tick. Proved: it always finishes (`#[total]`), and progress never goes back: the
@@ -388,9 +466,9 @@ impl Game {
             self.walk_ry = clamp(ay - vy * 8, 0, 7);
             let before = (tile(self.mio.tx), tile(self.mio.ty));
             // Along the wall when straight on is blocked.
-            let moved = try_walk(&mut self.mio, &self.scene.world, vx, vy)
-                || try_walk(&mut self.mio, &self.scene.world, vx, 0)
-                || try_walk(&mut self.mio, &self.scene.world, 0, vy);
+            let moved = try_walk(&mut self.mio, &self.scene.world, &self.walk, vx, vy)
+                || try_walk(&mut self.mio, &self.scene.world, &self.walk, vx, 0)
+                || try_walk(&mut self.mio, &self.scene.world, &self.walk, 0, vy);
             self.mio_moving = moved;
             let (nx, ny) = (tile(self.mio.tx), tile(self.mio.ty));
             if nx != before.0 || ny != before.1 {
@@ -420,8 +498,11 @@ impl Game {
             } else if across > 0 {
                 self.kon_left = false;
             }
-            self.kon.tx = kx;
-            self.kon.ty = ky;
+            // Only onto a tile he may stand on; otherwise he waits.
+            if open(&self.walk, kx, ky) {
+                self.kon.tx = kx;
+                self.kon.ty = ky;
+            }
         }
         glide(&mut self.kon, &self.scene.world, SPEED + 2);
 
@@ -458,8 +539,10 @@ impl Game {
                 let slot = 4 + at_most_us(wsp.order, 1000) * 2;
                 if slot < self.trail.len() {
                     let (tx, ty) = self.trail[slot];
-                    wsp.a.tx = tx;
-                    wsp.a.ty = ty;
+                    if open(&self.walk, tx, ty) {
+                        wsp.a.tx = tx;
+                        wsp.a.ty = ty;
+                    }
                 }
                 glide(&mut wsp.a, &self.scene.world, SPEED + 2);
                 if in_gate {
@@ -475,7 +558,7 @@ impl Game {
                     }
                 }
             }
-            self.wisps[j] = wsp;
+            put_wisp(&mut self.wisps, &self.walk, j, wsp);
             j += 1;
         }
         if in_gate {

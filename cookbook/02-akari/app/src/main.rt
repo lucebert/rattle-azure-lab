@@ -240,7 +240,10 @@ fn clamp(v: usize, low: usize, high: usize) -> usize {
 fn shot(frames: usize) {
     let mut frame = Frame::new(env_number("SHOT_W", 400, 40, 1024), env_number("SHOT_H", 240, 20, 512));
     let mut screen = Screen::new(frame.w / ascii::CW, frame.h / ascii::CH);
-    let mut g = Game::new();
+    let mut g = match Game::new() {
+        Some(g) => g,
+        None => return,
+    };
     let walk = akari_core::num::at_most_us(env_number("SHOT_WALK", 0, 0, 1000), 1000);
     let mut i = 0;
     while i < frames {
@@ -287,7 +290,13 @@ fn main() {
     let mut rows = akari_core::num::at_most_us(r0, ascii::MAX_ROWS);
     let mut frame = Frame::new(cols * ascii::CW, rows * ascii::CH);
     let mut screen = Screen::new(cols, rows);
-    let mut g = Game::new();
+    let mut g = match Game::new() {
+        Some(g) => g,
+        None => {
+            write_all(b"akari: the scene has no walkable tile to start on\n");
+            return;
+        }
+    };
     let mut out: Vec<u8> = Vec::new();
     push_cue(&mut out, b"music=title");
     let mut quit = false;

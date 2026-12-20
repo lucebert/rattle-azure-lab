@@ -1,8 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.akari_core.crate.given use world-impl-World-ground-given, game-impl-Game-step-given
+from Rattle.akari_core.crate.given use world-impl-World-ground-given, game-impl-Game-step-given, game-walk_map-given, game-impl-Game-new-given
 from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Sequences.Array use All
+from Rattle.akari_core.specs use Standable
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
@@ -19,8 +21,21 @@ abbrev pub game-impl-Game-step {𝓁} : game-impl-Game-step-given {𝓁, _}
 game-impl-Game-step = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. length now.self.floats - now.i;
-  loop-j = λ now. now.args.self.old.freed ≤ now.self.old.freed;
+  loop-j = λ now. (now.args.self.old.freed ≤ now.self.old.freed) × All (λ w. Standable now.self.old.walk w.a.tx w.a.ty) now.self.old.wisps;
   loop-j-measure = λ now. length now.self.wisps - now.j;
   loop-k = λ now. ⊤;
   loop-k-measure = λ now. now.k;
+}
+
+abbrev pub game-walk_map {𝓁} : game-walk_map-given {𝓁, _}
+game-walk_map = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. 4096 - now.i;
+}
+
+abbrev pub game-impl-Game-new {𝓁} : game-impl-Game-new-given {𝓁, _}
+game-impl-Game-new = record {
+  loop-i = λ now. All (λ w. Standable now.walk w.a.tx w.a.ty) now.wisps;
+  loop-k = λ now. ⊤;
+  loop-j = λ now. ⊤;
 }

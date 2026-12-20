@@ -1,4 +1,28 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use inl, inr
+from native.List use set, length-set
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from Rattle.akari_core.specs use all_set, all_push
+use Rattle.akari_core.crate.needs as needs
+
+pub ruleset default_tactic = (auto, all_set, all_push)
+
+pub game-impl-Game-new-loop-i-preserved {𝓁} : needs.game-impl-Game-new-loop-i-preserved-goal {𝓁}
+game-impl-Game-new-loop-i-preserved known = elim known.if-open-2.branch [
+  | inl a ↦ rw (a.wisps-is, a.push.ensures.value)
+      (all_push _ known.loop-i.wisps _ known.loop-i.invariant
+        (rw (a.actor_on.ensures.value.0, a.actor_on.ensures.value.1) (known.open-2.ensures.value a.if-open-2.is)))
+  | inr b ↦ rw b.wisps-is known.loop-i.invariant
+]
+
+pub game-put_wisp-returns {𝓁} : needs.game-put_wisp-returns-goal {𝓁}
+game-put_wisp-returns known = elim known.if-j-len.branch [
+  | inl a ↦
+      let eq : known.args.wisps.new ≡ set known.args.wisps.old known.args.j known.args.w =
+        sym a.deref_mut.ensures.after ∙ a.end-value ∙ ap (λ l. set l known.args.j known.args.w) a.deref_mut.ensures.before in
+      rw eq (all_set _ known.args.wisps.old known.args.j known.args.w known.requires.1 known.requires.0)
+  | inr b ↦ rw b.end-wisps known.requires.1
+]

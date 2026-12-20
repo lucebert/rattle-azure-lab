@@ -31,8 +31,13 @@ coordinates are driven by unsigned counters, and a few `ensures` (on `depth`, `p
   the input. So do the helpers it calls (`try_walk`, `can_step`, `World::ground`, `walkable`...),
   and each of its loops has a measure that shrinks.
 
-Not proved yet: that Mio, Kon and the wisps always stand on walkable ground, and that the ending
-can always be reached. SPEC.md also describes
+- **Everyone stands on walkable ground.** A second ghost field of `Game` says that Mio, Kon and
+  every wisp always stand on a tile of the walk map, which `Game::new` builds once from the
+  world (`specs/Lib.antt` defines `Standable`). Moves go only through checks: `try_walk` ensures
+  that Mio stays on walkable tiles, and Kon and the wisps step onto a tile only if it is
+  walkable, or wait. `Game::new` refuses a scene where Mio has no walkable tile to start on.
+
+Not proved yet: that the ending can always be reached. SPEC.md also describes
 kage and cranes, which the game does not have yet; nothing is claimed about them.
 
 ## Layout

@@ -7,6 +7,7 @@ pub fn clamp(v: i32, lo: i32, hi: i32) -> i32
     requires { lo ≤ℤ hi }
     ensures low { lo ≤ℤ result }
     ensures high { result ≤ℤ hi }
+    ensures same { ((lo ≤ℤ v) × (v ≤ℤ hi)) → result ≡ v }
 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
@@ -81,6 +82,7 @@ pub fn quarter(tw: i32) -> i32
 pub fn tile(v: i32) -> i32
     ensures low { pos 0 ≤ℤ result +ℤ pos 16 }
     ensures high { result ≤ℤ pos 80 }
+    ensures same { ((pos 0 ≤ℤ v) × (v ≤ℤ pos 80)) → result ≡ v }
 {
     clamp(v, -16, 80)
 }
