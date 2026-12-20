@@ -7,6 +7,7 @@ use crate::color::{self, Rgb};
 use crate::frame::{self, Frame};
 use crate::light::{self, Light};
 use crate::world::{self, World};
+use crate::num::{coord, zoom};
 use std::vec::Vec;
 
 /// Voxel widths the zoom steps through, from far to near. Even, so `th` is a whole number.
@@ -25,6 +26,9 @@ pub struct Camera {
 /// Which face of a voxel's box the pixel `(px, py)` shows: 1 top, 2 left (+y side),
 /// 3 right (+x side), 0 none. Adds 4 on the rim of a face, which is drawn darker.
 fn face_at(tw: i32, px: i32, py: i32) -> u8 {
+    let tw = zoom(tw);
+    let px = crate::num::clamp(px, -64, 64);
+    let py = crate::num::clamp(py, -64, 64);
     let f = plain_face(tw, px, py);
     if f == 0 {
         return 0;
@@ -34,13 +38,19 @@ fn face_at(tw: i32, px: i32, py: i32) -> u8 {
 }
 
 fn in_diamond(tw: i32, px: i32, py: i32) -> bool {
+    let tw = zoom(tw);
+    let px = crate::num::clamp(px, -64, 64);
+    let py = crate::num::clamp(py, -64, 64);
     let th = tw / 2;
     let ax = (2 * px + 1 - tw).abs();
     let ay = (2 * py + 1 - th).abs();
     ax * th + ay * tw <= tw * th
 }
 
-fn plain_face(tw: i32, px: i32, py: i32) -> u8 {
+fn plain_face(tw: i32, px: i32, py: i32) -> u8
+    ensures { result ≤ 3 }
+{
+    let tw = zoom(tw);
     let th = tw / 2;
     if px < 0 || py < 0 || px >= tw || py >= 2 * th {
         return 0;
@@ -105,20 +115,26 @@ pub fn base_color(v: u8) -> Rgb {
 
 /// The depth of a voxel: nearer voxels have more. Zero is the sky.
 pub fn depth(x: i32, y: i32, z: i32) -> u16 {
+    let (x, y, z) = (coord(x), coord(y), coord(z));
     let d = (x + y + z) * 4 + 8;
     if d < 1 { 1 } else if d > 60000 { 60000 } else { d as u16 }
 }
 
 /// The screen position of a world point given in 1/16 of a voxel.
 pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32) {
-    let tw = cam.tw;
-    let th = tw / 2;
-    ((x16 - y16) * tw / 32 - cam.x, ((x16 + y16) * th / 2 - z16 * th) / 16 - cam.y)
+    let (x16, y16, z16) = (coord(x16) as i64, coord(y16) as i64, coord(z16) as i64);
+    let tw = zoom(cam.tw) as i64;
+    // Shifts, not divisions: they floor instead of truncating, a pixel at most.
+    let sx = (crate::num::coord64((x16 - y16) * tw) as i64 >> 5) - coord(cam.x) as i64;
+    let q = crate::num::quarter(cam.tw) as i64;
+    let sy = crate::num::coord64((x16 + y16) * q - z16 * (q * 2)) as i64 >> 4;
+    let sy = sy - coord(cam.y) as i64;
+    (crate::num::coord64(sx), crate::num::coord64(sy))
 }
 
 /// A length given at the sprites' own zoom, at the camera's zoom.
 pub fn scaled(n: i32, cam: Camera) -> i32 {
-    n * cam.tw / SPRITE_TW
+    coord(n) * zoom(cam.tw) / SPRITE_TW
 }
 
 fn shade(c: Rgb, face: u8) -> Rgb {
@@ -131,21 +147,24 @@ fn exposed(w: &World, x: i32, y: i32, z: i32) -> bool {
 
 /// Draws every voxel with a visible face, back to front.
 pub fn draw_world(f: &mut Frame, w: &World, cam: Camera, lights: &[Light], ambient: Rgb, time: u32) {
-    let fw = f.w as i32;
-    let fh = f.h as i32;
-    let tw = cam.tw;
+    let fw = crate::num::at_most_us(f.w, frame::MAX_W) as i32;
+    let fh = crate::num::at_most_us(f.h, frame::MAX_H) as i32;
+    let tw = zoom(cam.tw);
     let th = tw / 2;
+    let (cx, cy) = (coord(cam.x), coord(cam.y));
     let faces = face_table(tw);
-    let mut z: i32 = 0;
-    while z < world::H as i32 {
-        let mut y: i32 = 0;
-        while y < world::D as i32 {
-            let mut x: i32 = 0;
-            while x < world::W as i32 {
+    let mut zu: usize = 0;
+    while zu < world::H {
+        let mut yu: usize = 0;
+        while yu < world::D {
+            let mut xu: usize = 0;
+            while xu < world::W {
+                let (x, y, z) = (xu as i32, yu as i32, zu as i32);
                 let v = w.get(x, y, z);
                 if v != world::AIR {
-                    let bx = (x - y) * (tw / 2) - tw / 2 - cam.x;
-                    let by = (x + y) * (th / 2) - z * th - th - cam.y;
+                    let (x6, y6, z6, t6, h6) = (x as i64, y as i64, z as i64, tw as i64, th as i64);
+                    let bx = crate::num::coord64((x6 - y6) * (t6 / 2) - t6 / 2 - cx as i64);
+                    let by = crate::num::coord64((x6 + y6) * (h6 / 2) - z6 * h6 - h6 - cy as i64);
                     if bx > -tw && by > -tw && bx < fw && by < fh {
                         let top = exposed(w, x, y, z + 1);
                         let left = exposed(w, x, y + 1, z);
@@ -155,11 +174,11 @@ pub fn draw_world(f: &mut Frame, w: &World, cam: Camera, lights: &[Light], ambie
                         }
                     }
                 }
-                x += 1;
+                xu += 1;
             }
-            y += 1;
+            yu += 1;
         }
-        z += 1;
+        zu += 1;
     }
 }
 
@@ -181,6 +200,11 @@ fn draw_voxel(
     ambient: Rgb,
     time: u32,
 ) {
+    let tw = zoom(tw);
+    let x = crate::num::clamp(x, 0, world::W as i32);
+    let y = crate::num::clamp(y, 0, world::D as i32);
+    let z = crate::num::clamp(z, 0, world::H as i32);
+    let (bx, by) = (coord(bx), coord(by));
     let d = depth(x, y, z);
     let base = base_color(v);
     let vh = color::hash(x as u32, y as u32, z as u32);
@@ -202,11 +226,14 @@ fn draw_voxel(
     }
     // A voxel that sits on the ground gets a soft contact shadow at the foot of its sides.
     let below_air = !world::is_solid(w.get(x, y, z - 1));
-    let mut py = 0;
-    while py < tw {
-        let mut px = 0;
-        while px < tw {
-            let i = (py * tw + px) as usize;
+    let size = tw as usize;
+    let foot = tw - 1 - tw / 6;
+    let mut pyu: usize = 0;
+    while pyu < size {
+        let mut pxu: usize = 0;
+        while pxu < size {
+            let (px, py) = (pxu as i32, pyu as i32);
+            let i = pyu * size + pxu;
             let code = if i < faces.len() { faces[i] } else { 0 };
             let face = if code > 4 { code - 4 } else { code };
             let shown = (face == 1 && top) || (face == 2 && left) || (face == 3 && right);
@@ -215,20 +242,21 @@ fn draw_voxel(
                 if code > 4 && face != 1 && !world::is_emissive(v) {
                     c = color::scale(c, 150);
                 }
-                if face != 1 && py >= tw - 1 - tw / 6 && !below_air {
+                if face != 1 && py >= foot && !below_air {
                     c = color::scale(c, 190);
                 }
                 f.put(bx + px, by + py, d, c, frame::material(v, face));
             }
-            px += 1;
+            pxu += 1;
         }
-        py += 1;
+        pyu += 1;
     }
 }
 
 /// The night sky: a gradient, stars that twinkle, and the moon.
 pub fn draw_sky(f: &mut Frame, top: Rgb, bottom: Rgb, time: u32, moon_x: i32, moon_y: i32) {
-    let h = f.h;
+    let h = crate::num::at_most_us(f.h, frame::MAX_H);
+    let w = crate::num::at_most_us(f.w, frame::MAX_W);
     let mut y = 0;
     while y < h {
         let t = if h > 1 { (y * 256 / h) as u32 } else { 0 };
@@ -238,50 +266,56 @@ pub fn draw_sky(f: &mut Frame, top: Rgb, bottom: Rgb, time: u32, moon_x: i32, mo
     let mut sy = 0;
     while sy < h {
         let mut sx = 0;
-        while sx < f.w {
+        while sx < w {
             let s = color::hash(sx as u32, sy as u32, 7);
             if s % 173 == 0 {
                 let tw = color::hash(sx as u32, sy as u32, time / 4) % 100;
                 let b = if tw < 20 { 120 } else { 200 + (s % 56) };
-                f.put(sx as i32, sy as i32, 0, color::rgb(b as u8, b as u8, (b + 20).min(255) as u8), frame::MAT_STAR);
+                f.put(sx as i32, sy as i32, 0, color::rgb(b as u8, b as u8, crate::num::byte(b + 20)), frame::MAT_STAR);
             }
             sx += 1;
         }
         sy += 1;
     }
-    // The moon, with a halo.
-    let r = 10 + (f.h as i32) / 40;
-    let mut dy = -r * 3;
-    while dy <= r * 3 {
-        let mut dx = -r * 3;
-        while dx <= r * 3 {
+    // The moon, with a halo. `(i, j)` walks the box around it; `(dx, dy)` is from its center.
+    let (moon_x, moon_y) = (coord(moon_x), coord(moon_y));
+    let r = 10 + (h / 40) as i32;
+    let span = (r * 6 + 1) as u32;
+    let mut j: u32 = 0;
+    while j < span {
+        let dy = j as i32 - r * 3;
+        let mut i: u32 = 0;
+        while i < span {
+            let dx = i as i32 - r * 3;
             let d2 = dx * dx + dy * dy;
             if d2 <= r * r {
-                let crater = color::hash((dx + 40) as u32, (dy + 40) as u32, 3) % 30;
+                let crater = color::hash(i, j, 3) % 30;
                 let k = 225 + crater;
                 f.put(moon_x + dx, moon_y + dy, 0, color::scale(color::rgb(250, 244, 218), k), frame::MAT_FIGURE);
             } else if d2 <= r * r * 9 {
                 let t = ((r * r * 9 - d2) * 70 / (r * r * 8)) as u32;
                 f.blend(moon_x + dx, moon_y + dy, color::rgb(160, 170, 210), t);
             }
-            dx += 1;
+            i += 1;
         }
-        dy += 1;
+        j += 1;
     }
 }
 
-fn sprite_cell(rows: &[&[u8]], r: i32, c: i32) -> bool {
-    if r < 0 || c < 0 || r as usize >= rows.len() {
-        return false;
+/// The letter at row `r`, column `c` of a sprite, or `.` (clear) outside it.
+fn sprite_at(rows: &[&[u8]], r: i32, c: i32) -> u8 {
+    if r < 0 || c < 0 {
+        return b'.';
     }
-    let row = rows[r as usize];
-    (c as usize) < row.len() && row[c as usize] != b'.'
+    let (r, c) = (r as usize, c as usize);
+    if r < rows.len() && c < rows[r].len() { rows[r][c] } else { b'.' }
 }
 
 /// The sprite pixel under the drawn pixel `(dx, dy)` at zoom `tw`, mirrored or not.
-fn sample(rows: &[&[u8]], wmax: i32, tw: i32, dx: i32, dy: i32, mirror: bool) -> (i32, i32) {
-    let c = if dx < 0 { -1 } else { dx * SPRITE_TW / tw };
-    let r = if dy < 0 { -1 } else { dy * SPRITE_TW / tw };
+fn sample(wmax: i32, native: i32, tw: i32, dx: i32, dy: i32, mirror: bool) -> (i32, i32) {
+    let (wmax, native, tw, dx, dy) = (crate::num::clamp(wmax, 0, 4096), zoom(native), zoom(tw), coord(dx), coord(dy));
+    let c = if dx < 0 { -1 } else { dx * native / tw };
+    let r = if dy < 0 { -1 } else { dy * native / tw };
     (r, if mirror { wmax - 1 - c } else { c })
 }
 
@@ -289,34 +323,44 @@ fn sample(rows: &[&[u8]], wmax: i32, tw: i32, dx: i32, dy: i32, mirror: bool) ->
 /// scaled to the camera's zoom, with a dark outline so it stands out from the ground.
 /// `(sx, sy)` is the bottom center. `mirror` flips it left to right.
 pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], sx: i32, sy: i32, d: u16, k: u32, mirror: bool, cam: Camera) {
-    let n = rows.len() as i32;
-    let mut wmax = 0;
+    draw_sprite_at(f, rows, keys, colors, sx, sy, d, k, mirror, cam, SPRITE_TW);
+}
+
+/// `draw_sprite` for a sprite drawn at its own size when voxels are `native` pixels wide.
+pub fn draw_sprite_at(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], sx: i32, sy: i32, d: u16, k: u32, mirror: bool, cam: Camera, native: i32) {
+    let native = zoom(native);
+    let n = crate::num::at_most_us(rows.len(), 256) as i32;
+    let mut wmax: usize = 0;
     let mut q = 0;
     while q < rows.len() {
-        if rows[q].len() as i32 > wmax {
-            wmax = rows[q].len() as i32;
+        if rows[q].len() > wmax {
+            wmax = rows[q].len();
         }
         q += 1;
     }
-    let tw = cam.tw;
-    let dw = (wmax * tw + SPRITE_TW - 1) / SPRITE_TW;
-    let dh = (n * tw + SPRITE_TW - 1) / SPRITE_TW;
-    let left = sx - dw / 2;
-    let top = sy - dh + 1;
+    let wmax = crate::num::at_most_us(wmax, 256) as i32;
+    let tw = zoom(cam.tw);
+    let dw = (wmax * tw + native - 1) / native;
+    let dh = (n * tw + native - 1) / native;
+    let left = coord(sx) - dw / 2;
+    let top = coord(sy) - dh + 1;
     let ink = color::scale(color::rgb(12, 8, 18), k);
-    let mut dy = -1;
-    while dy <= dh {
-        let mut dx = -1;
-        while dx <= dw {
-            let (r, c) = sample(rows, wmax, tw, dx, dy, mirror);
-            if dx >= 0 && dy >= 0 && dx < dw && dy < dh && sprite_cell(rows, r, c) {
-                let ch = rows[r as usize][c as usize];
-                let mut j = 0;
-                while j < keys.len() && j < colors.len() {
-                    if keys[j] == ch {
-                        f.put(left + dx, top + dy, d, color::scale(colors[j], k), frame::MAT_FIGURE);
+    // `(i, j)` walks the sprite's box and a one-pixel border; `(dx, dy)` is from its corner.
+    let mut j: u32 = 0;
+    while j < (dh + 2) as u32 {
+        let dy = j as i32 - 1;
+        let mut i: u32 = 0;
+        while i < (dw + 2) as u32 {
+            let dx = i as i32 - 1;
+            let (r, c) = sample(wmax, native, tw, dx, dy, mirror);
+            let ch = sprite_at(rows, r, c);
+            if dx >= 0 && dy >= 0 && dx < dw && dy < dh && ch != b'.' {
+                let mut m = 0;
+                while m < keys.len() && m < colors.len() {
+                    if keys[m] == ch {
+                        f.put(left + dx, top + dy, d, color::scale(colors[m], k), frame::MAT_FIGURE);
                     }
-                    j += 1;
+                    m += 1;
                 }
             } else {
                 let mut near = false;
@@ -324,8 +368,8 @@ pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], s
                 while t < 4 {
                     let (nx, ny) = if t == 0 { (dx - 1, dy) } else if t == 1 { (dx + 1, dy) } else if t == 2 { (dx, dy - 1) } else { (dx, dy + 1) };
                     if nx >= 0 && ny >= 0 && nx < dw && ny < dh {
-                        let (nr, nc) = sample(rows, wmax, tw, nx, ny, mirror);
-                        if sprite_cell(rows, nr, nc) {
+                        let (nr, nc) = sample(wmax, native, tw, nx, ny, mirror);
+                        if sprite_at(rows, nr, nc) != b'.' {
                             near = true;
                         }
                     }
@@ -335,26 +379,31 @@ pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], s
                     f.put(left + dx, top + dy, d, ink, frame::MAT_FIGURE);
                 }
             }
-            dx += 1;
+            i += 1;
         }
-        dy += 1;
+        j += 1;
     }
 }
 
 /// A soft round glow painted over whatever is there.
 pub fn glow(f: &mut Frame, cx: i32, cy: i32, radius: i32, c: Rgb, strength: u32) {
     let r = if radius < 1 { 1 } else if radius > 96 { 96 } else { radius };
-    let mut dy = -r;
-    while dy <= r {
-        let mut dx = -r;
-        while dx <= r {
+    let (cx, cy) = (coord(cx), coord(cy));
+    let strength = crate::num::at_most(strength, 255);
+    let span = (r * 2 + 1) as u32;
+    let mut j: u32 = 0;
+    while j < span {
+        let dy = j as i32 - r;
+        let mut i: u32 = 0;
+        while i < span {
+            let dx = i as i32 - r;
             let d2 = dx * dx + dy * dy;
             if d2 < r * r {
-                let t = ((r * r - d2) as u32 * strength / (r * r) as u32) as u32;
+                let t = crate::num::at_most((r * r - d2) as u32 * strength / (r * r) as u32, 255);
                 f.blend(cx + dx, cy + dy, c, t * t / 256);
             }
-            dx += 1;
+            i += 1;
         }
-        dy += 1;
+        j += 1;
     }
 }

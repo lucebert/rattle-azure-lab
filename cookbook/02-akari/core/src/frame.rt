@@ -19,6 +19,16 @@ pub fn material(kind: u8, face: u8) -> u8 {
     k * 4 + f
 }
 
+/// No frame has this many pixels, so it stands for "outside" where an index is expected.
+const OUTSIDE: usize = MAX_W * MAX_H;
+
+/// The index of `(x, y)` in a `w x h` frame, or `OUTSIDE`.
+fn slot(w: usize, h: usize, x: usize, y: usize) -> usize
+    ensures { result ≤ 1600 * 800 }
+{
+    if x < w && y < h && w <= MAX_W && h <= MAX_H { y * w + x } else { OUTSIDE }
+}
+
 #[derive(Drop)]
 pub struct Frame {
     pub w: usize,
@@ -38,7 +48,7 @@ impl Frame {
     /// Writes the pixel when it is in the frame and `d` is at least as near as what is there.
     pub fn put(&mut self, x: i32, y: i32, d: u16, c: Rgb, m: u8) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
-            let i = y as usize * self.w + x as usize;
+            let i = slot(self.w, self.h, x as usize, y as usize);
             if i < self.pixels.len() && i < self.depth.len() && i < self.mats.len() && d >= self.depth[i] {
                 self.pixels[i] = c;
                 self.depth[i] = d;
@@ -50,7 +60,7 @@ impl Frame {
     /// Black outside the frame.
     pub fn get(&self, x: usize, y: usize) -> Rgb {
         if x < self.w && y < self.h {
-            let i = y * self.w + x;
+            let i = slot(self.w, self.h, x, y);
             if i < self.pixels.len() { self.pixels[i] } else { BLACK }
         } else {
             BLACK
@@ -59,7 +69,7 @@ impl Frame {
 
     pub fn mat_at(&self, x: usize, y: usize) -> u8 {
         if x < self.w && y < self.h {
-            let i = y * self.w + x;
+            let i = slot(self.w, self.h, x, y);
             if i < self.mats.len() { self.mats[i] } else { MAT_SKY }
         } else {
             MAT_SKY
@@ -68,7 +78,7 @@ impl Frame {
 
     pub fn depth_at(&self, x: usize, y: usize) -> u16 {
         if x < self.w && y < self.h {
-            let i = y * self.w + x;
+            let i = slot(self.w, self.h, x, y);
             if i < self.depth.len() { self.depth[i] } else { 0 }
         } else {
             0
@@ -80,7 +90,7 @@ impl Frame {
         if y < self.h {
             let mut x = 0;
             while x < self.w {
-                let i = y * self.w + x;
+                let i = slot(self.w, self.h, x, y);
                 if i < self.pixels.len() && i < self.depth.len() && i < self.mats.len() {
                     self.pixels[i] = c;
                     self.depth[i] = 0;
@@ -94,7 +104,7 @@ impl Frame {
     /// Replaces a pixel whatever its depth, keeping the depth: for glows painted after the scene.
     pub fn blend(&mut self, x: i32, y: i32, c: Rgb, t: u32) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
-            let i = y as usize * self.w + x as usize;
+            let i = slot(self.w, self.h, x as usize, y as usize);
             if i < self.pixels.len() {
                 self.pixels[i] = crate::color::mix(self.pixels[i], c, t);
             }

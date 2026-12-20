@@ -172,10 +172,10 @@ impl Game {
             following: 0,
             freed: 0,
             floats,
-            cam: Camera { x: 0, y: 0, tw: 12 },
+            cam: Camera { x: 0, y: 0, tw: 24 },
             mio_left: false,
             kon_left: false,
-            zoom: 3,
+            zoom: 5,
             web: false,
             events: Vec::new(),
         }
@@ -458,7 +458,7 @@ impl Game {
             let walking = !at_rest(&self.mio);
             let mio_frame: &[&[u8]] = if walking && (self.time / 3) % 2 == 0 { &MIO_B } else { &MIO_A };
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
-            iso::draw_sprite(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam);
+            iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
             let lx = if self.mio_left { mx - iso::scaled(8, cam) } else { mx + iso::scaled(7, cam) };
             iso::glow(f, lx, my - iso::scaled(8, cam), iso::scaled(10, cam), color::rgb(255, 200, 110), 130);
         }
@@ -580,94 +580,177 @@ fn big_title(s: &mut Screen, top: usize) {
     }
 }
 
-// Mio, facing right, the lantern in her right hand. Two frames: standing and mid-step.
-const MIO_A: [&[u8]; 30] = [
-    b"....hhhhhh..........",
-    b"..hhhhhhhhhh........",
-    b".fhhHHhhhhhhh.......",
-    b"ffhHhhhhhhhhhh......",
-    b".fhhhhhhhhhhhh......",
-    b".hhhhshhhshhhh......",
-    b".hhhsssssssssh......",
-    b".hhsseesssees.......",
-    b".hhsseesssees.......",
-    b".hhhbsssssssb.......",
-    b"..hh.ssSSSss........",
-    b"...h..ssss..........",
-    b"....wRRwwRRw........",
-    b"...RRRwwwwRRR.......",
-    b"..RRRRRwwRRRRR......",
-    b"..RRgggRRRRRRssttt..",
-    b".RRRgwgRRRRRRss..t..",
-    b".OoooooooooooR...t..",
-    b"OOoooooooooooR..ccc.",
-    b"OOoooooooooooR.LlLlL",
-    b".ORRRRRRRRRRRR.LLLLL",
-    b"..RRRRRwgRRRRR.LlLlL",
-    b"..RRRRRgggRRRR.LLLLL",
-    b"..RrRRRRgRRRRR.LlLlL",
-    b"..RRrRRRRRRrRR..ccc.",
-    b"..RRRRRRRRRRRR...l..",
-    b"...RRRRRRRRRR.......",
-    b"....ss....ss........",
-    b"...GGzG..GGzG.......",
-    b"...GGGG..GGGG.......",
+// Mio, facing right, the lantern in her right hand: 40 x 63 pixels, drawn at its own size when
+// voxels are `MIO_TW` wide. Generated from shapes, so frames stay consistent. Two frames:
+// standing and mid-step.
+pub const MIO_TW: i32 = 24;
+
+const MIO_A: [&[u8]; 63] = [
+    b".................h......................",
+    b"............hhhhhhhhhhh.................",
+    b"..........hhhhhhhhhhhhhhh...............",
+    b".........hhhhhhhhhhhhhhhhh..............",
+    b".....f.fhfhhhhhhhhhhhhhhhhhh............",
+    b"......fffhhhhhjjHHHHHjhhhhhhh...........",
+    b".....ffFffhHHHHhjHhHHhjHHHhhh...........",
+    b".....kfffhHHhHHhhhhhhhHHhHhhhh..........",
+    b".....fkfhfHhhhhhhhhhhhhhhhhhhh..........",
+    b"....ukkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"....ukkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"....ukkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"....ukkkhkhhkskkkhksskkkkkskhhk.........",
+    b"...kukkkhhhhSSShhheSShhhSSSehhhh........",
+    b"....ukkkhhhsseeeeeesseeeeeeehhh.........",
+    b"...ffkkkhhhssseeeesssseeeeeshhh.........",
+    b"....kkkkhhssssyyeissssyyeeishhh.........",
+    b"....kkkkhhssssyyeissssyyeeishhh.........",
+    b"....kkkkkkssssieeissssieeeishh..........",
+    b"....kkkkkkssssiiiissssiiiiishh..........",
+    b"....kkkkkkssssiIyissssiIIyishh..........",
+    b"....kkkkkkkSSSiIiisssSiIIiishh..........",
+    b"....kkkkkkkSSSSSSSssssSSSSSshh..........",
+    b"....kkkkkkkhbbbsssssssssbbbshh..........",
+    b"....kkkkkkkhhSssssssmmmssss.h...........",
+    b"....kkkkkkkhhhsssssssSssss..............",
+    b"....kkkkkkkhhh...sSSSSs.................",
+    b"....kkkkkkkhRqWwRqSSSSRqwwRq............",
+    b"....kkkkkkkhRqWwRRRRRRRqwwRq............",
+    b"....kkkkkkkhRRqWwRRRRRqwwRRq............",
+    b"....kkrrrrrrRRqWwRRRRRqwwRRRRRq.........",
+    b"....kkrrrrrrRRRqWwRRRqwwRRRRRRq.........",
+    b"....kkrrprrrRRRqWwRRRqwwRRRpRRRq........",
+    b"....kkrpFprrRRRRqWwRqwwRRRpFpRRq........",
+    b"....kkrrprrrRRRRRRRRRRRRRRRpRRRq........",
+    b"......qooorrRRRRRRRRRRRRRRRRRRRRq.......",
+    b".....qoooorrRRRRRRRRRRRRRRRRRRRRq.......",
+    b".....qooooorRRRRRRRRRRRRRRRRRRRRq.......",
+    b"....OooOOOoOOOOOOOOOOOOOOOOOOORRRq......",
+    b"....oooOOOooooooooooooooooooooRRqsss....",
+    b"....oooOOOouuuuuuuuufuuuuuuuuuRRqsss....",
+    b".....ooOOOooooooooooooooooooooRRqSsn....",
+    b"....OqoooooOOOOOOOOOOOOOOOOOOORrrrrn....",
+    b".....qoooorrRRRRRRRRRRRRRRRRRq.rrrrn....",
+    b".....rqooorrRRRrRRRRRRrRRRRqqq.....n....",
+    b"....rrrrrrrrRRprRRRRRRrRRRRqqq..ccccccc.",
+    b"....rrrrrrrrRpFpRRRRRRrRRRRqqq..ccccccc.",
+    b"....rrrrrrrrRRprRRRRRRrRRRRqqq....LLL...",
+    b"....rrrrrrrrRRRrRRRRRRrRRpRqqq..lllllll.",
+    b"....rrrrrrrrRRRrRRRRRRrRpFpqqq..LLLLLLL.",
+    b"....rrrrrrrpRRRrRRRRRRrRRpRqqq.lllxxxlll",
+    b".........rpFpRRrRRRpRRrRRRRqqqqLLLxxxLLL",
+    b".........rrpRRRrRRpFpRrRRRRqqqqllxxxxxll",
+    b".........rrrRRRrRRRpRRrRRRRqqqqLLLxxxLLL",
+    b".........rrrrrrrrrrrrrrrrrrrrrrlllxxxlll",
+    b".........rrrrrrrrrrrrrrrrrrrrrr.LLLLLLL.",
+    b".............tttt.....tttt......lllllll.",
+    b".............tzzt.....tzzt........LLL...",
+    b".............tttt.....tttt.......ccccc..",
+    b"............GGGGGG...GGGGGG........n....",
+    b"............GGGGGG...GGGGGG.............",
+    b".............g..g.....g..g..............",
+    b"........................................",
 ];
 
-const MIO_B: [&[u8]; 30] = [
-    b"....hhhhhh..........",
-    b"..hhhhhhhhhh........",
-    b".fhhHHhhhhhhh.......",
-    b"ffhHhhhhhhhhhh......",
-    b".fhhhhhhhhhhhh......",
-    b".hhhhshhhshhhh......",
-    b".hhhsssssssssh......",
-    b".hhsseesssees.......",
-    b".hhsseesssees.......",
-    b".hhhbsssssssb.......",
-    b"..hh.ssSSSss........",
-    b"...h..ssss..........",
-    b"....wRRwwRRw........",
-    b"...RRRwwwwRRR.......",
-    b"..RRRRRwwRRRRR......",
-    b"..RRgggRRRRRRssttt..",
-    b".RRRgwgRRRRRRss..t..",
-    b".OoooooooooooR...t..",
-    b"OOoooooooooooR...t..",
-    b"OOoooooooooooR..ccc.",
-    b".ORRRRRRRRRRRR.LlLlL",
-    b"..RRRRRwgRRRRR.LLLLL",
-    b"..RRRRRgggRRRR.LlLlL",
-    b"..RrRRRRgRRRRR.LLLLL",
-    b"..RRrRRRRRRrRR.LlLlL",
-    b"..RRRRRRRRRRRR..ccc.",
-    b"...RRRRRRRRRR....l..",
-    b".....ss..ss.........",
-    b"....GGzGGGzG........",
-    b"....GGGGGGGG........",
+const MIO_B: [&[u8]; 63] = [
+    b".................h......................",
+    b"............hhhhhhhhhhh.................",
+    b"..........hhhhhhhhhhhhhhh...............",
+    b".........hhhhhhhhhhhhhhhhh..............",
+    b".....f.fhfhhhhhhhhhhhhhhhhhh............",
+    b"......fffhhhhhjjHHHHHjhhhhhhh...........",
+    b".....ffFffhHHHHhjHhHHhjHHHhhh...........",
+    b".....kfffhHHhHHhhhhhhhHHhHhhhh..........",
+    b".....fkfhfHhhhhhhhhhhhhhhhhhhh..........",
+    b"...ukkkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"...ukkkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"...ukkkkhhhhhhhhhhhhhhhhhhhhhhh.........",
+    b"...ukkkkhkhhkskkkhksskkkkkskhhk.........",
+    b"...ukkkkhhhhSSShhheSShhhSSSehhhh........",
+    b"...ukkkkhhhsseeeeeesseeeeeeehhh.........",
+    b"..ffkkkkhhhssseeeesssseeeeeshhh.........",
+    b"....kkkkhhssssyyeissssyyeeishhh.........",
+    b"....kkkkhhssssyyeissssyyeeishhh.........",
+    b"....kkkkkkssssieeissssieeeishh..........",
+    b"....kkkkkkssssiiiissssiiiiishh..........",
+    b"....kkkkkkssssiIyissssiIIyishh..........",
+    b"....kkkkkkkSSSiIiisssSiIIiishh..........",
+    b"....kkkkkkkSSSSSSSssssSSSSSshh..........",
+    b"....kkkkkkkhbbbsssssssssbbbshh..........",
+    b"....kkkkkkkhhSssssssmmmssss.h...........",
+    b"....kkkkkkkhhhsssssssSssss..............",
+    b"...kkkkkkkkhhh...sSSSSs.................",
+    b"...kkkkkkkkhRqWwRqSSSSRqwwRq............",
+    b"...kkkkkkkkhRqWwRRRRRRRqwwRq............",
+    b"...kkkkkkkkhRRqWwRRRRRqwwRRq............",
+    b"...kkkrrrrrrRRqWwRRRRRqwwRRRRRq.........",
+    b"...kkkrrrrrrRRRqWwRRRqwwRRRRRRq.........",
+    b"...kkkrrprrrRRRqWwRRRqwwRRRpRRRq........",
+    b"...kkkrpFprrRRRRqWwRqwwRRRpFpRRq........",
+    b"...kkkrrprrrRRRRRRRRRRRRRRRpRRRq........",
+    b"......qooorrRRRRRRRRRRRRRRRRRRRRq.......",
+    b".....qoooorrRRRRRRRRRRRRRRRRRRRRq.......",
+    b".....qooooorRRRRRRRRRRRRRRRRRRRRq.......",
+    b"....OooOOOoOOOOOOOOOOOOOOOOOOORRRq......",
+    b"....oooOOOooooooooooooooooooooRRqsss....",
+    b"....oooOOOouuuuuuuuufuuuuuuuuuRRqsss....",
+    b".....ooOOOooooooooooooooooooooRRqSsn....",
+    b"....OqoooooOOOOOOOOOOOOOOOOOOORrrrrn....",
+    b".....qoooorrRRRRRRRRRRRRRRRRRq.rrrrn....",
+    b".....rqooorrRRRrRRRRRRrRRRRqqq.....n....",
+    b"....rrrrrrrrRRprRRRRRRrRRRRqqq.....n....",
+    b"....rrrrrrrrRpFpRRRRRRrRRRRqqq..ccccccc.",
+    b"....rrrrrrrrRRprRRRRRRrRRRRqqq..ccccccc.",
+    b"....rrrrrrrrRRRrRRRRRRrRRpRqqq....LLL...",
+    b"....rrrrrrrrRRRrRRRRRRrRpFpqqq..lllllll.",
+    b"....rrrrrrrpRRRrRRRRRRrRRpRqqq..LLLLLLL.",
+    b".........rpFpRRrRRRpRRrRRRRqqqqlllxxxlll",
+    b".........rrpRRRrRRpFpRrRRRRqqqqLLLxxxLLL",
+    b".........rrrRRRrRRRpRRrRRRRqqqqllxxxxxll",
+    b".........rrrrrrrrrrrrrrrrrrrrrrLLLxxxLLL",
+    b".........rrrrrrrrrrrrrrrrrrrrrrlllxxxlll",
+    b".......................tttt.....LLLLLLL.",
+    b"...............tttt....tzzt.....lllllll.",
+    b"...............tzzt....tttt.......LLL...",
+    b"...............tttt...GGGGGG.....ccccc..",
+    b"..............GGGGGG..GGGGGG.......n....",
+    b"..............GGGGGG...g..g.............",
+    b"...............g..g.....................",
 ];
 
-const MIO_KEYS: &[u8] = b"hHfseSbwRrgoOtcLlGz";
-const MIO_COLORS: [Rgb; 19] = [
-    Rgb { r: 74, g: 70, b: 150 },   // h hair, midnight blue
-    Rgb { r: 160, g: 170, b: 255 }, // H hair shine
-    Rgb { r: 255, g: 110, b: 150 }, // f kanzashi flower
-    Rgb { r: 252, g: 218, b: 190 }, // s skin
-    Rgb { r: 40, g: 24, b: 40 },    // e eyes
-    Rgb { r: 226, g: 170, b: 150 }, // S skin shade
-    Rgb { r: 246, g: 140, b: 150 }, // b blush
-    Rgb { r: 250, g: 244, b: 236 }, // w white collar, fins
-    Rgb { r: 206, g: 40, b: 64 },   // R yukata red
-    Rgb { r: 140, g: 22, b: 48 },   // r yukata fold
-    Rgb { r: 255, g: 156, b: 48 },  // g goldfish
-    Rgb { r: 255, g: 204, b: 80 },  // o obi
-    Rgb { r: 220, g: 150, b: 40 },  // O obi bow
-    Rgb { r: 110, g: 74, b: 44 },   // t lantern stick
-    Rgb { r: 70, g: 34, b: 26 },    // c lantern caps
-    Rgb { r: 255, g: 228, b: 150 }, // L lantern paper
-    Rgb { r: 255, g: 150, b: 60 },  // l lantern ribs
-    Rgb { r: 150, g: 104, b: 62 },  // G geta
-    Rgb { r: 220, g: 40, b: 50 },   // z geta strap
+const MIO_KEYS: &[u8] = b"hkHjfFusSbeiIymwWRrqpoOtzGgLlxcn";
+const MIO_COLORS: [Rgb; 32] = [
+    Rgb { r: 70, g: 64, b: 150 }, // h hair
+    Rgb { r: 38, g: 34, b: 92 }, // k hair shadow
+    Rgb { r: 112, g: 112, b: 204 }, // H hair light
+    Rgb { r: 190, g: 200, b: 255 }, // j hair shine
+    Rgb { r: 255, g: 120, b: 164 }, // f kanzashi flower
+    Rgb { r: 255, g: 222, b: 120 }, // F flower heart
+    Rgb { r: 90, g: 180, b: 210 }, // u charm cord, obi cord
+    Rgb { r: 252, g: 222, b: 196 }, // s skin
+    Rgb { r: 226, g: 176, b: 156 }, // S skin shade
+    Rgb { r: 250, g: 140, b: 150 }, // b blush
+    Rgb { r: 36, g: 22, b: 46 }, // e eyes
+    Rgb { r: 110, g: 70, b: 180 }, // i iris
+    Rgb { r: 190, g: 160, b: 255 }, // I iris glow
+    Rgb { r: 255, g: 255, b: 255 }, // y eye highlight
+    Rgb { r: 196, g: 84, b: 96 }, // m mouth
+    Rgb { r: 250, g: 246, b: 240 }, // w collar
+    Rgb { r: 196, g: 190, b: 210 }, // W collar shade
+    Rgb { r: 204, g: 44, b: 58 }, // R furisode
+    Rgb { r: 128, g: 22, b: 42 }, // r furisode shadow
+    Rgb { r: 244, g: 110, b: 96 }, // q lantern-lit furisode
+    Rgb { r: 255, g: 204, b: 222 }, // p sakura
+    Rgb { r: 236, g: 184, b: 80 }, // o obi
+    Rgb { r: 168, g: 106, b: 40 }, // O obi shade
+    Rgb { r: 242, g: 238, b: 230 }, // t tabi
+    Rgb { r: 210, g: 40, b: 40 }, // z geta strap
+    Rgb { r: 128, g: 86, b: 52 }, // G geta
+    Rgb { r: 80, g: 52, b: 32 }, // g geta teeth
+    Rgb { r: 255, g: 210, b: 130 }, // L lantern paper
+    Rgb { r: 226, g: 140, b: 60 }, // l lantern ribs
+    Rgb { r: 255, g: 252, b: 226 }, // x lantern flame
+    Rgb { r: 52, g: 30, b: 30 }, // c lantern caps
+    Rgb { r: 150, g: 118, b: 84 }, // n lantern string
 ];
 
 // Kon, the white fox spirit, facing right, his tail a cold flame.

@@ -35,7 +35,7 @@ pub fn mix(a: Rgb, b: Rgb, t: u32) -> Rgb {
 }
 
 fn add_channel(a: u8, b: u32) -> u8 {
-    let s = a as u32 + b;
+    let s = a as u32 + crate::num::at_most(b, 255);
     if s > 255 { 255 } else { s as u8 }
 }
 
@@ -55,11 +55,15 @@ pub fn modulate(c: Rgb, light: Rgb) -> Rgb {
 }
 
 /// Perceived brightness, in `0..=255`.
-pub fn luma(c: Rgb) -> u32 {
+pub fn luma(c: Rgb) -> u32
+    ensures { result ≤ 255 }
+{
     (2 * c.r as u32 + 5 * c.g as u32 + c.b as u32) / 8
 }
 
-pub fn max_channel(c: Rgb) -> u32 {
+pub fn max_channel(c: Rgb) -> u32
+    ensures { result ≤ 255 }
+{
     let m = if c.r > c.g { c.r } else { c.g };
     (if m > c.b { m } else { c.b }) as u32
 }

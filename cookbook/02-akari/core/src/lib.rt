@@ -3,6 +3,7 @@
 
 #![targets("x86_64-linux")]
 
+pub mod num;
 pub mod color;
 pub mod world;
 pub mod frame;

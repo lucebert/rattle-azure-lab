@@ -10,6 +10,19 @@ use crate::world;
 pub const CW: usize = 1;
 pub const CH: usize = 2;
 
+pub const MAX_COLS: usize = 1600;
+pub const MAX_ROWS: usize = 400;
+
+/// No screen has this many cells, so it stands for "outside" where an index is expected.
+const OUTSIDE: usize = MAX_COLS * MAX_ROWS;
+
+/// The index of `(col, row)` on a `cols x rows` screen, or `OUTSIDE`.
+fn slot(cols: usize, rows: usize, col: usize, row: usize) -> usize
+    ensures { result ≤ 1600 * 400 }
+{
+    if col < cols && row < rows && cols <= MAX_COLS && rows <= MAX_ROWS { row * cols + col } else { OUTSIDE }
+}
+
 /// From sparse to dense.
 const RAMP: &[u8] = b" .`'-:;~=+*ixcoaHNM#%@";
 
@@ -38,8 +51,8 @@ pub fn ramp(l: u32) -> u32 {
 
 /// The glyph of `set` for the brightness `l` in `0..=255`: sets go from sparse to dense.
 pub fn pick(set: &[u8], l: u32) -> u32 {
-    let n = set.len() as u32;
-    let l = if l > 255 { 255 } else { l };
+    let n = crate::num::at_most_us(set.len(), 255) as u32;
+    let l = crate::num::at_most(l, 255);
     let i = (l * n / 256) as usize;
     if i < set.len() { set[i] as u32 } else if !set.is_empty() { set[set.len() - 1] as u32 } else { b' ' as u32 }
 }
@@ -53,7 +66,8 @@ pub fn glyphs_for(m: u8) -> &'static [u8] {
         return b" .:+*";
     }
     if m == frame::MAT_FIGURE {
-        return RAMP;
+        // Characters are always drawn dense, so their colors carry the detail.
+        return b"oxaHN#M%@";
     }
     let kind = m / 4;
     let face = m % 4;
@@ -95,18 +109,20 @@ fn same(a: Cell, b: Cell) -> bool {
 
 /// Rounds a channel so that runs of nearly equal colors share one escape.
 fn quantize(c: Rgb) -> Rgb {
-    color::rgb(c.r & 0xF8, c.g & 0xF8, c.b & 0xF8)
+    color::rgb(c.r & 0xF0, c.g & 0xF0, c.b & 0xF0)
 }
 
 impl Screen {
     pub fn new(cols: usize, rows: usize) -> Screen {
+        let cols = crate::num::at_most_us(cols, MAX_COLS);
+        let rows = crate::num::at_most_us(rows, MAX_ROWS);
         let blank = Cell { glyph: b' ' as u32, fg: color::BLACK };
         Screen { cols, rows, cells: vec![blank; cols * rows], sent: vec![blank; cols * rows], fresh: true }
     }
 
     pub fn get(&self, col: usize, row: usize) -> Cell {
-        let i = row * self.cols + col;
-        if col < self.cols && row < self.rows && i < self.cells.len() {
+        let i = slot(self.cols, self.rows, col, row);
+        if i < self.cells.len() {
             self.cells[i]
         } else {
             Cell { glyph: b' ' as u32, fg: color::BLACK }
@@ -114,53 +130,40 @@ impl Screen {
     }
 
     pub fn set(&mut self, col: usize, row: usize, cell: Cell) {
-        if col < self.cols && row < self.rows {
-            let i = row * self.cols + col;
-            if i < self.cells.len() {
-                self.cells[i] = cell;
-            }
+        let i = slot(self.cols, self.rows, col, row);
+        if i < self.cells.len() {
+            self.cells[i] = cell;
         }
     }
 
     /// Turns the frame into cells. A vignette darkens the corners, as if seen through the night.
     pub fn from_frame(&mut self, f: &Frame) {
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
+        let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
         let mut row = 0;
-        while row < self.rows {
+        while row < rows {
             let mut col = 0;
-            while col < self.cols {
-                let mut r: u32 = 0;
-                let mut g: u32 = 0;
-                let mut b: u32 = 0;
-                let mut peak: u32 = 0;
-                let mut py = 0;
-                while py < CH {
-                    let mut px = 0;
-                    while px < CW {
-                        let c = f.get(col * CW + px, row * CH + py);
-                        r += c.r as u32;
-                        g += c.g as u32;
-                        b += c.b as u32;
-                        let l = color::luma(c);
-                        if l > peak {
-                            peak = l;
-                        }
-                        px += 1;
-                    }
-                    py += 1;
-                }
-                let n = (CW * CH) as u32;
-                let avg = color::rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
+            while col < cols {
+                // A cell covers two pixels, one above the other (`CW x CH` is 1 x 2).
+                let up = f.get(col, row * 2);
+                let down = f.get(col, row * 2 + 1);
+                let avg = color::mix(up, down, 128);
+                let lu = color::luma(up);
+                let ld = color::luma(down);
+                let peak = if lu > ld { lu } else { ld };
                 // Vignette: distance from the center, in 1/256 of the half-size.
-                let dx = (col as i32 * 2 - self.cols as i32).abs() as u32 * 256 / (self.cols as u32 + 1);
-                let dy = (row as i32 * 2 - self.rows as i32).abs() as u32 * 256 / (self.rows as u32 + 1);
+                let dx = (if col * 2 > cols { col * 2 - cols } else { cols - col * 2 }) * 256 / (cols + 1);
+                let dy = (if row * 2 > rows { row * 2 - rows } else { rows - row * 2 }) * 256 / (rows + 1);
                 let d = (dx * dx + dy * dy) / 256;
-                let v = if d > 300 { 190 } else if d > 180 { 255 - (d - 180) * 65 / 120 } else { 255 };
+                let mat = f.mat_at(col, row * 2);
+                let figure = mat == frame::MAT_FIGURE || f.mat_at(col, row * 2 + 1) == frame::MAT_FIGURE;
+                let v = if figure { 255 } else if d > 300 { 190 } else if d > 180 { 255 - (d as u32 - 180) * 65 / 120 } else { 255 };
                 let avg = color::scale(avg, v);
                 // Glyph: mostly the mean, a little of the brightest pixel, so thin lights show.
-                let l = (color::luma(avg) * 3 + color::scale(color::rgb(peak as u8, 0, 0), v).r as u32) / 4;
+                let l = (color::luma(avg) * 3 + peak * v / 255) / 4;
                 // Lift the darks (a square root), so the night still has texture.
                 let lifted = if l < 64 { isqrt(l * 255) } else { 127 + (l - 64) * 128 / 192 };
-                let glyph = pick(glyphs_for(f.mat_at(col * CW, row * CH)), lifted);
+                let glyph = if figure { pick(glyphs_for(frame::MAT_FIGURE), lifted) } else { pick(glyphs_for(mat), lifted) };
                 // Color: the pixels' own color, brightened, since a glyph covers only part of its cell.
                 let fg = quantize(boost(avg));
                 self.set(col, row, Cell { glyph, fg });
@@ -173,9 +176,10 @@ impl Screen {
     /// Writes text. Wide characters (CJK) take two columns. `k` fades the color, in `0..=255`.
     pub fn text(&mut self, col: usize, row: usize, s: &[u8], fg: Rgb, k: u32) {
         let fg = color::scale(fg, k);
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
         let mut c = col;
         let mut i = 0;
-        while i < s.len() {
+        while i < s.len() && c < cols {
             let (cp, used) = decode_utf8(s, i);
             i += used;
             if cp == b' ' as u32 && k < 255 {
@@ -203,9 +207,10 @@ impl Screen {
     /// Darkens a band of rows so text over it stays readable.
     pub fn dim_rows(&mut self, row0: usize, row1: usize, k: u32) {
         let mut row = row0;
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
         while row < row1 && row < self.rows {
             let mut col = 0;
-            while col < self.cols {
+            while col < cols {
                 let c = self.get(col, row);
                 self.set(col, row, Cell { glyph: c.glyph, fg: color::scale(c.fg, k) });
                 col += 1;
@@ -219,31 +224,44 @@ impl Screen {
         if self.fresh {
             push_bytes(out, b"\x1b[0m\x1b[2J\x1b[?25l");
         }
-        let mut last = Rgb { r: 1, g: 2, b: 3 };
+        let mut last_fg = Rgb { r: 1, g: 2, b: 3 };
         let mut known = false;
+        let cols = crate::num::at_most_us(self.cols, MAX_COLS);
+        let rows = crate::num::at_most_us(self.rows, MAX_ROWS);
         let mut row = 0;
-        while row < self.rows {
-            let start = row * self.cols;
-            let mut changed = self.fresh;
+        while row < rows {
+            let start = row * cols;
+            // Only the span between the first and the last changed cell is sent.
+            let mut first = cols;
+            let mut last = 0;
             let mut col = 0;
-            while col < self.cols && !changed {
+            while col < cols {
                 let i = start + col;
-                if i < self.cells.len() && i < self.sent.len() && !same(self.cells[i], self.sent[i]) {
-                    changed = true;
+                if i < self.cells.len() && i < self.sent.len() && (self.fresh || !same(self.cells[i], self.sent[i])) {
+                    if first == cols {
+                        first = col;
+                    }
+                    last = col;
                 }
                 col += 1;
             }
-            if changed {
+            if first < cols {
+                // Never start on the second column of a wide character.
+                if first > 0 && start + first < self.cells.len() && self.cells[start + first].glyph == WIDE_TAIL {
+                    first -= 1;
+                }
                 push_bytes(out, b"\x1b[");
                 push_number(out, row as u32 + 1);
-                push_bytes(out, b";1H");
-                let mut col = 0;
-                while col < self.cols {
+                out.push(b';');
+                push_number(out, first as u32 + 1);
+                out.push(b'H');
+                let mut col = first;
+                while col <= last && col < cols {
                     let i = start + col;
                     if i < self.cells.len() {
                         let c = self.cells[i];
                         if c.glyph != WIDE_TAIL {
-                            if !known || c.fg.r != last.r || c.fg.g != last.g || c.fg.b != last.b {
+                            if !known || c.fg.r != last_fg.r || c.fg.g != last_fg.g || c.fg.b != last_fg.b {
                                 push_bytes(out, b"\x1b[38;2;");
                                 push_number(out, c.fg.r as u32);
                                 out.push(b';');
@@ -251,7 +269,7 @@ impl Screen {
                                 out.push(b';');
                                 push_number(out, c.fg.b as u32);
                                 out.push(b'm');
-                                last = c.fg;
+                                last_fg = c.fg;
                                 known = true;
                             }
                             push_utf8(out, c.glyph);
@@ -287,18 +305,28 @@ fn boost(c: Rgb) -> Rgb {
     }
 }
 
-/// The integer square root: the largest `r` with `r * r <= n`.
-pub fn isqrt(n: u32) -> u32 {
-    let mut r: u32 = 0;
-    let mut bit: u32 = 1 << 15;
-    while bit > 0 {
-        let t = r + bit;
-        if t * t <= n {
-            r = t;
-        }
-        bit >>= 1;
-    }
-    r
+/// The integer square root of `n`, for `n` up to 65535: the largest `r` with `r * r <= n`.
+pub fn isqrt(n: u32) -> u32
+    ensures { result ≤ 255 }
+{
+    let n = crate::num::at_most(n, 65535);
+    let r = sqrt_bit(0, 128, n);
+    let r = sqrt_bit(r, 64, n);
+    let r = sqrt_bit(r, 32, n);
+    let r = sqrt_bit(r, 16, n);
+    let r = sqrt_bit(r, 8, n);
+    let r = sqrt_bit(r, 4, n);
+    let r = sqrt_bit(r, 2, n);
+    sqrt_bit(r, 1, n)
+}
+
+/// One step of the bitwise square root: keeps `bit` when it does not overshoot.
+fn sqrt_bit(r: u32, bit: u32, n: u32) -> u32
+    requires { r + 2 * bit ≤ 256 }
+    ensures { result ≤ r + bit }
+{
+    let t = r + bit;
+    if t * t <= n { t } else { r }
 }
 
 pub fn push_bytes(out: &mut Vec<u8>, s: &[u8]) {
@@ -310,22 +338,23 @@ pub fn push_bytes(out: &mut Vec<u8>, s: &[u8]) {
 }
 
 pub fn push_number(out: &mut Vec<u8>, n: u32) {
+    // A u32 has at most ten digits.
     let mut digits = [0u8; 10];
     let mut k = 0;
     let mut m = n;
-    loop {
-        if k < 10 {
-            digits[k] = b'0' + (m % 10) as u8;
-        }
+    while k < 10 {
+        digits[k] = b'0' + (m % 10) as u8;
         k += 1;
         m /= 10;
-        if m == 0 || k >= 10 {
+        if m == 0 {
             break;
         }
     }
     while k > 0 {
         k -= 1;
-        out.push(digits[k]);
+        if k < 10 {
+            out.push(digits[k]);
+        }
     }
 }
 
@@ -348,7 +377,9 @@ pub fn push_utf8(out: &mut Vec<u8>, cp: u32) {
 }
 
 /// The code point at `i` and how many bytes it used; a broken sequence reads as `?`.
-pub fn decode_utf8(s: &[u8], i: usize) -> (u32, usize) {
+pub fn decode_utf8(s: &[u8], i: usize) -> (u32, usize)
+    ensures { (1 ≤ result.1) × (result.1 ≤ 4) }
+{
     if i >= s.len() {
         return (b'?' as u32, 1);
     }
@@ -372,7 +403,8 @@ pub fn display_width(s: &[u8]) -> usize {
     while i < s.len() {
         let (cp, used) = decode_utf8(s, i);
         i += used;
-        w += if cp >= 0x1100 { 2 } else { 1 };
+        // Each step reads a byte or more, so `w` never passes twice the length.
+        w = crate::num::at_most_us(w, 1 << 32) + if cp >= 0x1100 { 2 } else { 1 };
     }
     w
 }

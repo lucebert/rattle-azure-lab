@@ -53,6 +53,7 @@
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.min.js"></script>
 <script>
 "use strict";
 // ---------------------------------------------------------------- terminal and ttyd protocol
@@ -60,13 +61,19 @@
 // '0' + input and '1' + JSON size; the server sends '0' + output.
 const term = new Terminal({
   fontFamily: 'Menlo, "DejaVu Sans Mono", "Courier New", monospace',
-  fontSize: 6, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
+  fontSize: 7, lineHeight: 1.0, letterSpacing: 0, scrollback: 0, cursorBlink: false,
   disableStdin: false, allowProposedApi: true,
   theme: { background: "#05050c", foreground: "#d8d4e8", cursor: "#05050c" },
 });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("term"));
+// The GPU draws the cells: the default renderer cannot keep up with this many.
+try {
+  const gl = new WebglAddon.WebglAddon();
+  gl.onContextLoss(() => gl.dispose());
+  term.loadAddon(gl);
+} catch (e) { console.warn("WebGL renderer unavailable", e); }
 fit.fit();
 
 const enc = new TextEncoder();
@@ -180,7 +187,12 @@ function noiseBuffer(seconds) {
 
 function startAudio() {
   ac = new (window.AudioContext || window.webkitAudioContext)();
-  master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+  // A limiter last, so no sum of voices can clip.
+  const limiter = ac.createDynamicsCompressor();
+  limiter.threshold.value = -6; limiter.knee.value = 6; limiter.ratio.value = 12;
+  limiter.connect(ac.destination);
+  master = ac.createGain(); master.gain.value = 0.7; master.connect(limiter);
+  if (ac.state !== "running") ac.resume();
   verb = ac.createConvolver(); verb.buffer = impulse(3.5, 2.6);
   const wet = ac.createGain(); wet.gain.value = 0.45; verb.connect(wet); wet.connect(master);
 }
@@ -192,23 +204,32 @@ function out(node, dry = 1, wet = 0.6) {
 
 const hz = (midi) => 440 * Math.pow(2, (midi - 69) / 12);
 
-// Koto: a short burst of noise through a tuned feedback delay (Karplus-Strong).
+// Koto: Karplus-Strong, computed here once per note and cached. (A feedback loop of audio
+// nodes cannot be shorter than 128 samples, too long for high notes, and it can blow up.)
+const kotoCache = new Map();
+function kotoBuffer(midi) {
+  if (kotoCache.has(midi)) return kotoCache.get(midi);
+  const rate = ac.sampleRate, n = Math.floor(rate * 3.2), period = rate / hz(midi);
+  const p = Math.max(2, Math.round(period)), ring = new Float32Array(p);
+  for (let i = 0; i < p; i++) ring[i] = Math.random() * 2 - 1;
+  const buf = ac.createBuffer(1, n, rate), d = buf.getChannelData(0);
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    const next = (k + 1) % p;
+    const v = 0.4985 * (ring[k] + ring[next]); // average: a gentle lowpass, gain under one
+    d[i] = ring[k];
+    ring[k] = v;
+    k = next;
+  }
+  kotoCache.set(midi, buf);
+  return buf;
+}
 function koto(midi, when, vel = 0.5) {
   const t = when || ac.currentTime;
-  const f = hz(midi);
-  const burst = ac.createBuffer(1, Math.floor(ac.sampleRate / f), ac.sampleRate);
-  const d = burst.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  const src = ac.createBufferSource(); src.buffer = burst;
-  const delay = ac.createDelay(); delay.delayTime.value = 1 / f;
-  const fb = ac.createGain(); fb.gain.value = 0.985;
-  const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2600;
-  const env = ac.createGain();
-  env.gain.setValueAtTime(vel, t); env.gain.exponentialRampToValueAtTime(0.001, t + 3.2);
-  src.connect(delay); delay.connect(lp); lp.connect(fb); fb.connect(delay); lp.connect(env);
-  out(env, 0.8, 0.5);
-  src.start(t); src.stop(t + 0.05);
-  setTimeout(() => { env.disconnect(); fb.disconnect(); }, (t - ac.currentTime + 3.5) * 1000);
+  const src = ac.createBufferSource(); src.buffer = kotoBuffer(midi);
+  const env = ac.createGain(); env.gain.value = vel;
+  src.connect(env); out(env, 0.8, 0.5);
+  src.start(t);
 }
 
 // Shakuhachi: a sine with slow vibrato and breath noise, swelling in and out.

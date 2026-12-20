@@ -59,13 +59,16 @@ impl World {
         x >= 0 && y >= 0 && z >= 0 && (x as usize) < W && (y as usize) < D && (z as usize) < H
     }
 
-    fn index(x: usize, y: usize, z: usize) -> usize {
+    fn index(x: usize, y: usize, z: usize) -> usize
+        requires { (x < 64) × (y < 64) × (z < 24) }
+        ensures { result < 64 * 64 * 24 }
+    {
         (z * D + y) * W + x
     }
 
     /// Air outside the world.
     pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
-        if World::in_bounds(x, y, z) {
+        if x >= 0 && y >= 0 && z >= 0 && x < W as i32 && y < D as i32 && z < H as i32 {
             let i = World::index(x as usize, y as usize, z as usize);
             if i < self.cells.len() { self.cells[i] } else { AIR }
         } else {
@@ -75,7 +78,7 @@ impl World {
 
     /// Does nothing outside the world.
     pub fn set(&mut self, x: i32, y: i32, z: i32, v: u8) {
-        if World::in_bounds(x, y, z) {
+        if x >= 0 && y >= 0 && z >= 0 && x < W as i32 && y < D as i32 && z < H as i32 {
             let i = World::index(x as usize, y as usize, z as usize);
             if i < self.cells.len() {
                 self.cells[i] = v;
@@ -101,7 +104,9 @@ impl World {
     }
 
     /// The height of the highest solid voxel in the column, or -1.
-    pub fn ground(&self, x: i32, y: i32) -> i32 {
+    pub fn ground(&self, x: i32, y: i32) -> i32
+        ensures { result ≤ℤ pos 23 }
+    {
         let mut z = H as i32 - 1;
         while z >= 0 {
             if is_solid(self.get(x, y, z)) {
