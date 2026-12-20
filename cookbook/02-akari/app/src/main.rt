@@ -334,7 +334,7 @@ fn main() {
             let mut k = 0;
             while k < 2 {
                 let fig = g.figures[k];
-                ascii::push_figure(&mut out, fig.id, fig.mirror, fig.x, fig.y);
+                ascii::push_figure(&mut out, fig.id, fig.mirror, fig.fx, fig.fy);
                 k += 1;
             }
         } else {

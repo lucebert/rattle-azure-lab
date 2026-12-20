@@ -79,6 +79,9 @@ pub struct Figure {
     pub mirror: bool,
     pub x: i32,
     pub y: i32,
+    /// Where its feet are in sixteenths of a pixel, not rounded, for the canvas page.
+    pub fx: i32,
+    pub fy: i32,
     /// Its depth, to find what stands in front of it.
     pub d: u16,
 }
@@ -96,7 +99,7 @@ pub fn push_drawings(out: &mut Vec<u8>) {
     crate::ascii::push_sprite(out, FIG_KON_B, &crate::art::KON_HI_B);
 }
 
-const NO_FIGURE: Figure = Figure { id: FIG_NONE, mirror: false, x: 0, y: 0, d: 0 };
+const NO_FIGURE: Figure = Figure { id: FIG_NONE, mirror: false, x: 0, y: 0, fx: 0, fy: 0, d: 0 };
 
 /// Flags the cells over a figure's box, `w` by `h` frame pixels above its feet, that are
 /// nearer than the figure: the canvas page draws them see-through over it. The flag is the
@@ -536,7 +539,9 @@ impl Game {
         let fh = at_most_us(f.h, frame::MAX_H) as i32;
         let want = Camera { x: px - fw / 2, y: py - fh * 3 / 5, tw };
         self.cam = Camera { x: (coord(self.cam.x) * 5 + want.x * 3) / 8, y: (coord(self.cam.y) * 5 + want.y * 3) / 8, tw };
-        if self.time < 2 || self.cam.tw != tw {
+        // The canvas page eases its own view, locked on Mio: the game's camera only has to keep
+        // her in the middle of what it sends, without lagging behind her.
+        if self.time < 2 || self.cam.tw != tw || self.canvas {
             self.cam = want;
         }
         // On the canvas page a cell is two pixels tall: an even camera scrolls by whole cells.
@@ -608,7 +613,8 @@ impl Game {
             let kon_step = !at_rest(&self.kon) && (self.time / 3) % 2 == 0;
             let kon_frame: &[&[u8]] = if kon_step { &KON_B } else { &KON_A };
             if self.canvas {
-                self.figures[1] = Figure { id: if kon_step { FIG_KON_B } else { FIG_KON_A }, mirror: self.kon_left, x: kx, y: ky, d: kd };
+                let (kfx, kfy) = iso::project16_fine(self.kon.x16, self.kon.y16, self.kon.z16, cam);
+                self.figures[1] = Figure { id: if kon_step { FIG_KON_B } else { FIG_KON_A }, mirror: self.kon_left, x: kx, y: ky, fx: kfx, fy: kfy, d: kd };
             } else {
                 iso::draw_sprite(f, kon_frame, KON_KEYS, &KON_COLORS, kx, ky, kd, 255, self.kon_left, cam);
             }
@@ -620,7 +626,9 @@ impl Game {
             let bob = if walking && (self.time / 3) % 2 == 0 { 1 } else { 0 };
             if self.canvas {
                 let step = walking && (self.time / 3) % 2 == 0;
-                self.figures[0] = Figure { id: if step { FIG_MIO_B } else { FIG_MIO_A }, mirror: self.mio_left, x: mx, y: my - iso::scaled(bob, cam), d: md };
+                // No bob here: the page animates her whole body.
+                let (mfx, mfy) = iso::project16_fine(self.mio.x16, self.mio.y16, self.mio.z16, cam);
+                self.figures[0] = Figure { id: if step { FIG_MIO_B } else { FIG_MIO_A }, mirror: self.mio_left, x: mx, y: my, fx: mfx, fy: mfy, d: md };
             } else {
                 iso::draw_sprite_at(f, mio_frame, MIO_KEYS, &MIO_COLORS, mx, my - iso::scaled(bob, cam), md, 255, self.mio_left, cam, MIO_TW);
             }

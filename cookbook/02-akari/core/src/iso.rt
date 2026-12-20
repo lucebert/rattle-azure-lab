@@ -139,6 +139,22 @@ pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32)
     (crate::num::coord64(sx), crate::num::coord64(sy))
 }
 
+/// Like `project16`, in sixteenths of a pixel and not rounded: the canvas page places the
+/// figures between cells with it, so they glide instead of stepping a cell at a time.
+pub fn project16_fine(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32)
+    ensures x_low { pos 0 ≤ℤ result.0 +ℤ pos 1048576 }
+    ensures x_high { result.0 ≤ℤ pos 1048576 }
+    ensures y_low { pos 0 ≤ℤ result.1 +ℤ pos 1048576 }
+    ensures y_high { result.1 ≤ℤ pos 1048576 }
+{
+    let (x16, y16, z16) = (coord(x16) as i64, coord(y16) as i64, coord(z16) as i64);
+    let tw = zoom(cam.tw) as i64;
+    let sx = crate::num::coord64((x16 - y16) * tw / 2) as i64 - coord(cam.x) as i64 * 16;
+    let q = crate::num::quarter(cam.tw) as i64;
+    let sy = crate::num::coord64((x16 + y16) * q - z16 * (q * 2)) as i64 - coord(cam.y) as i64 * 16;
+    (crate::num::coord64(sx), crate::num::coord64(sy))
+}
+
 /// A length given at the sprites' own zoom, at the camera's zoom.
 pub fn scaled(n: i32, cam: Camera) -> i32
     ensures low { pos 0 ≤ℤ result +ℤ pos 1048576 }

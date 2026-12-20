@@ -480,8 +480,9 @@ pub fn push_sprite(out: &mut Vec<u8>, id: u8, rows: &[&[u8]]) {
 }
 
 /// Where the figures are this frame: `F4 n:u8 reach:u16` (how far Mio's lantern lights, in
-/// 1/16 of a voxel) then for each `id:u8 mirror:u8 x:u32 y:u32`,
-/// biased by `num::COORD` like the camera.
+/// 1/16 of a voxel) then for each `id:u8 mirror:u8 x:u32 y:u32`, where its feet are in
+/// sixteenths of a frame pixel (not rounded, so the page can place it between cells), biased by
+/// `num::COORD` like the camera.
 pub fn push_figure(out: &mut Vec<u8>, id: u8, mirror: bool, x: i32, y: i32) {
     out.push(id);
     out.push(if mirror { 1 } else { 0 });

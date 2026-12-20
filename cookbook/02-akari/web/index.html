@@ -137,11 +137,16 @@ function scrollScene(dc, dr) {
     rgb.set(scene.rgb.subarray(sr * cols + c0 + dc, sr * cols + c1 + dc), r * cols + c0);
   }
   scene.mat = mat; scene.rgb = rgb;
-  // Cells not yet set would land in the wrong place: set everything again (rare).
-  let pendingRows = false;
-  for (let r = 0; r < rows; r++) if (scene.dirty[r]) { pendingRows = true; break; }
+  // Cells not yet set move with the scroll, as the layers will.
+  const dirty = new Uint8Array(rows), lo = new Int32Array(rows).fill(cols), hi = new Int32Array(rows).fill(-1);
+  for (let r = 0; r < rows; r++) {
+    const sr = r + dr;
+    if (sr < 0 || sr >= rows || !scene.dirty[sr]) continue;
+    const l = Math.max(0, scene.lo[sr] - dc), h = Math.min(cols - 1, scene.hi[sr] - dc);
+    if (h >= l) { dirty[r] = 1; lo[r] = l; hi[r] = h; }
+  }
+  scene.dirty = dirty; scene.lo = lo; scene.hi = hi;
   scene.shiftX += dc; scene.shiftY += dr;
-  if (pendingRows) markAll();
 }
 
 function feed(chunk) {
@@ -202,7 +207,8 @@ function feed(chunk) {
       scene.reach = u16(i + 2);
       const list = [];
       for (let j = 0, k = i + 4; j < n; j++, k += 10) {
-        if (buf[k]) list.push({ id: buf[k], mirror: !!buf[k + 1], x: u32(k + 2) - COORD, y: u32(k + 6) - COORD });
+        // In sixteenths of a pixel: figures sit between cells and glide.
+        if (buf[k]) list.push({ id: buf[k], mirror: !!buf[k + 1], x: (u32(k + 2) - COORD) / 16, y: (u32(k + 6) - COORD) / 16 });
       }
       figures = list;
       // A keyframe: the camera and where each figure stands in the world, at its arrival.
@@ -369,7 +375,12 @@ world.softCtx = world.soft.getContext("2d");
 world.frontCanvas = document.createElement("canvas");
 world.frontCtx = world.frontCanvas.getContext("2d");
 
+// Typesetting runs under a budget of a few milliseconds a frame: what is left waits for the
+// next frame (the game sends one every four), so no frame of the page is late because of it.
+// The composed world keeps the camera it was made at, and is shown at that camera.
+const TYPESET_BUDGET = 4;
 function typesetWorld() {
+  const started = performance.now();
   const { cols, rows, mat, rgb } = scene;
   const atlas = grid.atlas;
   if (!cols || !atlas) return;
@@ -389,10 +400,11 @@ function typesetWorld() {
   // to a second layer too, drawn see-through over the figures.
   let c = 0, r = 0, front = false;
   const spans = [];
+  // The front layer is cleared a span at a time (one fill per pixel row) and only the cells in
+  // front of a figure are set on it: most cells cost one write instead of two.
   const cell = (g, fr, fg, fb, br, bg, bb, ba) => {
     setCell(px, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
     if (front) setCell(fpx, iw, atlas, c, r, g, fr, fg, fb, br, bg, bb, ba);
-    else setCell(fpx, iw, atlas, c, r, " ", 0, 0, 0, 0, 0, 0, 0);
   };
   // Scroll the layers on the GPU, as the game scrolled what it knows we have.
   if (scene.shiftX || scene.shiftY) {
@@ -405,14 +417,17 @@ function typesetWorld() {
     scene.shiftX = scene.shiftY = 0;
   }
   let top = rows, bottom = -1;
+  world.pending = false;
   for (r = 0; r < rows; r++) {
     if (!scene.dirty[r]) continue;
+    if (performance.now() - started > TYPESET_BUDGET) { world.pending = true; break; }
     scene.dirty[r] = 0;
     const lo = Math.max(0, scene.lo[r]), hi = Math.min(cols - 1, scene.hi[r]);
     scene.lo[r] = cols; scene.hi[r] = -1;
     if (hi < lo) continue;
     top = Math.min(top, r); bottom = r;
     spans.push(r, lo, hi);
+    for (let y = 0; y < atlas.gh; y++) { const at = (r * atlas.gh + y) * iw; fpx.fill(0, at + lo * atlas.gw, at + (hi + 1) * atlas.gw); }
     for (c = lo; c <= hi; c++) {
       const i = r * cols + c, raw = mat[i], col = rgb[i];
       front = raw !== 255 && (raw & 128) !== 0;
@@ -479,7 +494,10 @@ function typesetWorld() {
     world.inkCtx.putImageData(world.ink, 0, 0, lo * atlas.gw, r * atlas.gh, (hi - lo + 1) * atlas.gw, atlas.gh);
     world.frontCtx.putImageData(world.front, 0, 0, lo * atlas.gw, r * atlas.gh, (hi - lo + 1) * atlas.gw, atlas.gh);
   }
+  world.layerCam = [scene.camx, scene.camy];
+  if (world.pending) return;
   composeWorld();
+  world.cam = [scene.camx, scene.camy];
 }
 
 function composeWorld() {
@@ -1399,7 +1417,24 @@ function silhouettes() {
 // The game's camera moves by whole cells, 15 times a second: followed as is, it judders
 // (more so on diagonals, where rows come by twos). The view eases after it instead.
 const eye = { x: 0, y: 0, set: false };
+// The view is locked on Mio: her position, between the game's frames, is smooth (it is not
+// rounded to cells), so the world glides under her at an even speed. The game's camera only
+// says where the world layer is; the view stays within the margin that layer has around it.
 function ease(view, dt) {
+  const m = view.figs.find((f) => f.who === 0);
+  if (m && grid.cw && grid.ch) {
+    const tx = m.wx - MARGIN_X - canvas.width / grid.dpr / 2 / grid.cw;
+    const ty = m.wy - 2 * (canvas.height / grid.dpr * 0.6 / grid.ch + MARGIN_Y);
+    if (!eye.set || Math.abs(tx - eye.x) > scene.tw * 4 || Math.abs(ty - eye.y) > scene.tw * 4) { eye.x = tx; eye.y = ty; eye.set = true; }
+    else { const k = 1 - Math.exp(-dt / 0.035); eye.x += (tx - eye.x) * k; eye.y += (ty - eye.y) * k; }
+    eye.x = Math.max(view.camx - MARGIN_X, Math.min(view.camx + MARGIN_X, eye.x));
+    eye.y = Math.max(view.camy - MARGIN_Y * 2, Math.min(view.camy + MARGIN_Y * 2, eye.y));
+    view.camx = eye.x; view.camy = eye.y;
+    return;
+  }
+  easeToCamera(view, dt);
+}
+function easeToCamera(view, dt) {
   const far = Math.abs(view.camx - eye.x) > MARGIN_X * 0.9 || Math.abs(view.camy - eye.y) / 2 > MARGIN_Y * 0.9;
   if (!eye.set || Math.abs(view.camx - eye.x) > scene.tw * 4 || Math.abs(view.camy - eye.y) > scene.tw * 4) {
     eye.x = view.camx; eye.y = view.camy; eye.set = true;
@@ -1464,7 +1499,7 @@ function draw(now) {
   if (fx.active && fx.waiting && scene.fresh && scene.cols === grid.cols && scene.rows === grid.rows && scene.tw === TW[grid.zoomIndex]) fx.waiting = false;
   // If the game is slow to answer (it is busy, or the frame was lost), stop waiting for it.
   if (fx.active && fx.waiting && now - fx.since > 400) { fx.waiting = false; markAll(); scene.fresh = true; }
-  if (scene.fresh && !fx.waiting) { scene.fresh = false; typesetWorld(); }
+  if ((scene.fresh || world.pending) && !fx.waiting) { scene.fresh = false; typesetWorld(); }
   if (fx.active) {
     fx.vc += (fx.target - fx.vc) * (1 - Math.exp(-dt / 0.09));
     if (!fx.waiting && Math.abs(fx.vc - fx.target) < fx.target * 0.004) fx.active = false;
@@ -1477,9 +1512,13 @@ function draw(now) {
   if (view) {
     ease(view, dt);
     // The world layer was set at the latest camera; slide it to the camera of this moment.
-    const ox = (scene.camx - view.camx - MARGIN_X) * grid.cw * grid.dpr;
-    const oy = ((scene.camy - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
+    const wc = world.cam || [scene.camx, scene.camy], lc = world.layerCam || wc;
+    const ox = (wc[0] - view.camx - MARGIN_X) * grid.cw * grid.dpr;
+    const oy = ((wc[1] - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
     ctx.drawImage(world.canvas, Math.round(ox), Math.round(oy));
+    // The front layer may be a scroll ahead of the composed world.
+    const fox = (lc[0] - view.camx - MARGIN_X) * grid.cw * grid.dpr;
+    const foy = ((lc[1] - view.camy) / 2 - MARGIN_Y) * grid.ch * grid.dpr;
     lanternLight(ctx, view, t);
     // The figures, and their silhouettes apart, to know where they can be hidden.
     const mk = silhouettes();
@@ -1492,7 +1531,7 @@ function draw(now) {
       const x1 = Math.min(canvas.width, Math.ceil(figRect.x1)), y1 = Math.min(canvas.height, Math.ceil(figRect.y1));
       const rw = x1 - x0, rh = y1 - y0;
       if (world.front && rw > 0 && rh > 0) {
-        const sx = x0 - Math.round(ox), sy = y0 - Math.round(oy);
+        const sx = x0 - Math.round(fox), sy = y0 - Math.round(foy);
         mk.globalCompositeOperation = "source-in";
         mk.drawImage(world.frontCanvas, sx, sy, rw, rh, x0, y0, rw, rh);
         mk.globalCompositeOperation = "source-over";
