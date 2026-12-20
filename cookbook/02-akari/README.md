@@ -18,8 +18,19 @@ zero, every cast fits, every system call meets its contract (buffer sizes, allow
 The way it gets there is visible in the code: each function brings its inputs into a known
 range at entry (`core/src/num.rt`: `coord`, `tile`, `zoom`, `at_most`...), loops over signed
 coordinates are driven by unsigned counters, and a few `ensures` (on `depth`, `project16`,
-`World::ground`, `light::reach`...) carry bounds to callers. Functional properties from
-SPEC.md (the world stays in bounds, the trail is followed, the ending is reachable) come next.
+`World::ground`, `light::reach`...) carry bounds to callers.
+
+**Gameplay rules proved so far** (each one is checked by every build, like the rest):
+
+- **The lantern and the bell stay in their bounds.** A ghost field of `Game` (its invariant)
+  says that Mio's lantern radius is always between `R_MIN` and `R_MAX` and the bell's cooldown
+  between 0 and `BELL_COOLDOWN`. Every function that makes or changes a `Game` proves it.
+- **Progress never goes back.** `Game::step` ensures that the phase only moves forward (title,
+  intro, play, dawn) and that the count of freed wisps never decreases.
+
+Not proved yet: that Mio, Kon and the wisps always stand on walkable ground, that `step` always
+terminates (`#[total]`), and that the ending can always be reached. SPEC.md also describes
+kage and cranes, which the game does not have yet; nothing is claimed about them.
 
 ## Layout
 

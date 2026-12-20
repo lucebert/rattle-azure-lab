@@ -168,6 +168,9 @@ pub struct Game {
     pub canvas: bool,
     pub figures: [Figure; 2],
     pub events: Vec<u8>,
+    /// The game invariant, numbers part: the lantern stays within R_MIN..=R_MAX (64..=224)
+    /// and the bell's cooldown within 0..=BELL_COOLDOWN (40).
+    ghost bounds: { (pos 64 ≤ℤ radius) × (radius ≤ℤ pos 224) × (bell_cooldown ≤ 40) },
 }
 
 fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
@@ -313,12 +316,11 @@ impl Game {
         }
     }
 
-    fn set_phase(&mut self, p: u8) {
-        self.phase = p;
-        self.phase_time = 0;
-    }
-
-    pub fn step(&mut self, input: Input) {
+    /// One tick. Proved: progress never goes back: the phase only moves forward (TITLE,
+    /// INTRO, PLAY, DAWN) and freed wisps stay freed.
+    pub fn step(&mut self, input: Input)
+        ensures { (self.old.phase ≤ self.new.phase) × (self.old.freed ≤ self.new.freed) }
+    {
         self.time = self.time.wrapping_add(1);
         self.phase_time = self.phase_time.saturating_add(1);
         self.events.clear();
@@ -340,7 +342,8 @@ impl Game {
 
         if self.phase == TITLE {
             if input.start || input.bell {
-                self.set_phase(INTRO);
+                self.phase = INTRO;
+                self.phase_time = 0;
                 self.events.push(EV_START);
             }
             return;
@@ -460,7 +463,9 @@ impl Game {
                 wsp.rise = clamp(wsp.rise, 0, 1000) + 2;
                 if wsp.rise > 16 * 12 {
                     wsp.state = GONE;
-                    self.freed = at_most_us(self.freed, 1000) + 1;
+                    if self.freed < 1000 {
+                        self.freed += 1;
+                    }
                 }
             }
             self.wisps[j] = wsp;
@@ -471,10 +476,12 @@ impl Game {
         }
 
         if self.phase == INTRO && self.phase_time > 15 * 14 {
-            self.set_phase(PLAY);
+            self.phase = PLAY;
+            self.phase_time = 0;
         }
         if self.phase == PLAY && self.freed >= self.wisps.len() {
-            self.set_phase(DAWN);
+            self.phase = DAWN;
+            self.phase_time = 0;
             self.events.push(EV_DAWN);
         }
     }
