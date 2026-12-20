@@ -48,6 +48,20 @@ for (const [name, yaw] of headings) {
   }
   rows.push(row);
 }
+{
+  // Stopping: a run toward the viewer, then frames 0, 50, 100, 170, 300 and 500 ms after it ends.
+  const yaw = Math.PI / 3, speed = 245;
+  reset(yaw);
+  for (let i = 0; i < 67; i++) buildMio(1 / 60, i / 60, Math.cos(yaw) * speed / 60, Math.sin(yaw) * speed / 60, k, CELL_W, CELL_H);
+  const row = [];
+  let t = 0;
+  for (const at of [0, 0.05, 0.1, 0.17, 0.3, 0.5]) {
+    while (t < at) { buildMio(1 / 60, 3 + t, 0, 0, k, CELL_W, CELL_H); t += 1 / 60; }
+    const R = buildMio(0.0001, 3 + t, 0, 0, k, CELL_W, CELL_H);
+    row.push({ W: R.W, H: R.H, key: R.b.key.slice(), shade: R.b.shade.slice(), warm: R.b.warm.slice() });
+  }
+  rows.push(row);
+}
 const C0 = Math.floor(rows[0][0].W * 0.22), C1 = Math.ceil(rows[0][0].W * 0.78); // the middle of each frame
 const fw = (C1 - C0) * CELL_W * BLOCK, fh = rows[0][0].H * CELL_H * BLOCK;
 const cols = 6, WW = fw * cols, HH = fh * rows.length;

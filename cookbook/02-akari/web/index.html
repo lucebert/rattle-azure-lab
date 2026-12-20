@@ -793,9 +793,20 @@ const smooth01 = (u) => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
 function poseMio(dt, t, mx, mz) {
   const d = Math.hypot(mx, mz);
   mio.dist += d;
-  mio.speed = mio.speed * 0.85 + (d / Math.max(dt, 1 / 240)) * 0.15;
-  mio.walk += ((mio.speed > 10 ? 1 : 0) - mio.walk) * Math.min(1, dt * 7);
-  if (d > 0.05 && mio.speed > 10) {
+  const inst = d / Math.max(dt, 1 / 240);
+  mio.speed += (inst - mio.speed) * Math.min(1, dt / 0.06);
+  // She stops the moment she stops moving (a frame or two without motion is only the game's
+  // frames arriving late): no run pose held in place.
+  mio.still = inst > 10 ? 0 : (mio.still || 0) + dt;
+  const moving = mio.still < 0.035;
+  // Stopping, she finishes the step she is in: the feet come together under her (the cycle
+  // goes on to the next point where they pass) while the stride shrinks to nothing.
+  if (!moving && mio.walk > 0.01) {
+    const rem = STEP - (mio.dist % STEP);
+    if (rem > 0.01 && rem < STEP - 0.01) mio.dist += rem * (1 - Math.exp(-dt / 0.07));
+  }
+  mio.walk += ((moving ? 1 : 0) - mio.walk) * (1 - Math.exp(-dt * (moving ? 7 : 13)));
+  if (d > 0.05 && moving) {
     const want = Math.atan2(mz, mx);
     if (!mio.yawSet) { mio.yaw = want; mio.yawSet = true; }
     let dd = want - mio.yaw; while (dd > Math.PI) dd -= 2 * Math.PI; while (dd < -Math.PI) dd += 2 * Math.PI;
