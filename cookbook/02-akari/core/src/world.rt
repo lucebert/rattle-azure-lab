@@ -1,0 +1,123 @@
+//! The voxel world: `W x D x H` cells, each a voxel kind.
+
+use std::vec::Vec;
+
+pub const W: usize = 64;
+pub const D: usize = 64;
+pub const H: usize = 24;
+pub const CELLS: usize = W * D * H;
+
+// Voxel kinds. A `u8` rather than an enum, so palettes are plain tables.
+pub const AIR: u8 = 0;
+pub const GRASS: u8 = 1;
+pub const DIRT: u8 = 2;
+pub const PATH: u8 = 3;
+pub const STONE: u8 = 4;
+pub const WOOD: u8 = 5;
+pub const ROOF: u8 = 6;
+pub const PAPER: u8 = 7;
+pub const PAPER_LIT: u8 = 8;
+pub const WATER: u8 = 9;
+pub const SNOW: u8 = 10;
+pub const BLOSSOM: u8 = 11;
+pub const BARK: u8 = 12;
+pub const TORII: u8 = 13;
+pub const LANTERN: u8 = 14;
+pub const PINE: u8 = 15;
+pub const PLANK: u8 = 16;
+pub const SAND: u8 = 17;
+pub const MAPLE: u8 = 18;
+pub const FLOAT: u8 = 19;
+pub const REED: u8 = 20;
+pub const KINDS: usize = 21;
+
+pub fn is_solid(v: u8) -> bool {
+    v != AIR && v != REED
+}
+
+/// Kinds Mio may stand on.
+pub fn is_floor(v: u8) -> bool {
+    v == GRASS || v == DIRT || v == PATH || v == STONE || v == PLANK || v == SAND || v == SNOW
+}
+
+/// Kinds that give off light at night.
+pub fn is_emissive(v: u8) -> bool {
+    v == LANTERN || v == PAPER_LIT || v == FLOAT
+}
+
+#[derive(Drop)]
+pub struct World {
+    cells: Vec<u8>,
+}
+
+impl World {
+    pub fn new() -> World {
+        World { cells: vec![0u8; CELLS] }
+    }
+
+    pub fn in_bounds(x: i32, y: i32, z: i32) -> bool {
+        x >= 0 && y >= 0 && z >= 0 && (x as usize) < W && (y as usize) < D && (z as usize) < H
+    }
+
+    fn index(x: usize, y: usize, z: usize) -> usize {
+        (z * D + y) * W + x
+    }
+
+    /// Air outside the world.
+    pub fn get(&self, x: i32, y: i32, z: i32) -> u8 {
+        if World::in_bounds(x, y, z) {
+            let i = World::index(x as usize, y as usize, z as usize);
+            if i < self.cells.len() { self.cells[i] } else { AIR }
+        } else {
+            AIR
+        }
+    }
+
+    /// Does nothing outside the world.
+    pub fn set(&mut self, x: i32, y: i32, z: i32, v: u8) {
+        if World::in_bounds(x, y, z) {
+            let i = World::index(x as usize, y as usize, z as usize);
+            if i < self.cells.len() {
+                self.cells[i] = v;
+            }
+        }
+    }
+
+    /// Fills the box `x0..x1 x y0..y1 x z0..z1`, clipped to the world.
+    pub fn fill(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, v: u8) {
+        let mut z = z0;
+        while z < z1 {
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    self.set(x, y, z, v);
+                    x += 1;
+                }
+                y += 1;
+            }
+            z += 1;
+        }
+    }
+
+    /// The height of the highest solid voxel in the column, or -1.
+    pub fn ground(&self, x: i32, y: i32) -> i32 {
+        let mut z = H as i32 - 1;
+        while z >= 0 {
+            if is_solid(self.get(x, y, z)) {
+                return z;
+            }
+            z -= 1;
+        }
+        -1
+    }
+
+    /// In the world, standing on a floor kind, with two cells of air above.
+    pub fn walkable(&self, x: i32, y: i32) -> bool {
+        if !World::in_bounds(x, y, 0) {
+            return false;
+        }
+        let g = self.ground(x, y);
+        g >= 0 && is_floor(self.get(x, y, g)) && !is_solid(self.get(x, y, g + 1)) && !is_solid(self.get(x, y, g + 2))
+    }
+}

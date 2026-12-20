@@ -1,0 +1,295 @@
+//! The scenes, built from stamps: a house, a stone lantern, a torii, a tree, a bridge. Each stamp
+//! writes through `World::set`, which ignores cells outside the world.
+
+use std::vec::Vec;
+use crate::color::{self, Rgb};
+use crate::light::Light;
+use crate::world::{self, World};
+
+/// The ground's top voxel is at this height, away from the shrine hill.
+pub const GROUND: i32 = 2;
+
+#[derive(Drop)]
+pub struct Scene {
+    pub world: World,
+    pub lights: Vec<Light>,
+    pub spawn: (i32, i32),
+    pub wisps: Vec<(i32, i32)>,
+    /// The torii's gate: the tiles where wisps are set free.
+    pub gate: (i32, i32, i32, i32),
+    /// Floating lanterns: x in 1/16 of a voxel, and the row of the river they drift on.
+    pub floats: Vec<(i32, i32)>,
+}
+
+const WARM: Rgb = Rgb { r: 255, g: 170, b: 80 };
+const PAPER_GLOW: Rgb = Rgb { r: 255, g: 190, b: 120 };
+
+fn lamp(x: i32, y: i32, z: i32, radius: i32, color: Rgb, power: u32) -> Light {
+    Light { x: x * 16 + 8, y: y * 16 + 8, z: z * 16 + 8, radius: radius * 16, color, power }
+}
+
+/// The height of the ground at a column of Kawabe: flat, rising toward the shrine in the north.
+fn kawabe_height(x: i32, y: i32) -> i32 {
+    let s = x + y;
+    if s < 26 { GROUND + (26 - s + 3) / 4 } else { GROUND }
+}
+
+const RIVER_Y0: i32 = 44;
+const RIVER_Y1: i32 = 50;
+const BRIDGE_X0: i32 = 20;
+const BRIDGE_X1: i32 = 23;
+
+fn stone_lantern(w: &mut World, lights: &mut Vec<Light>, x: i32, y: i32) {
+    let g = w.ground(x, y);
+    w.set(x, y, g + 1, world::STONE);
+    w.set(x, y, g + 2, world::STONE);
+    w.set(x, y, g + 3, world::LANTERN);
+    w.set(x, y, g + 4, world::ROOF);
+    lights.push(lamp(x, y, g + 3, 7, WARM, 255));
+}
+
+/// A house of wood and paper, `x0..x1 x y0..y1`, with a gabled roof and lit windows on the two
+/// walls that face the camera. `door` opens the +x wall (true) or the +y wall (false).
+fn house(w: &mut World, lights: &mut Vec<Light>, x0: i32, y0: i32, x1: i32, y1: i32, door_on_x: bool) {
+    let g = w.ground(x0, y0);
+    w.fill(x0, y0, g, x1, y1, g + 1, world::PLANK);
+    let mut z = g + 1;
+    while z <= g + 3 {
+        let mut y = y0;
+        while y < y1 {
+            let mut x = x0;
+            while x < x1 {
+                let edge = x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1;
+                if edge {
+                    let corner = (x == x0 || x == x1 - 1) && (y == y0 || y == y1 - 1);
+                    let front = x == x1 - 1 || y == y1 - 1;
+                    let v = if corner || z == g + 3 {
+                        world::WOOD
+                    } else if front && z == g + 2 && (x + y) % 3 != 0 {
+                        world::PAPER_LIT
+                    } else {
+                        world::PAPER
+                    };
+                    w.set(x, y, z, v);
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+    // The door.
+    if door_on_x {
+        let dy = (y0 + y1) / 2;
+        w.set(x1 - 1, dy, g + 1, world::AIR);
+        w.set(x1 - 1, dy, g + 2, world::AIR);
+    } else {
+        let dx = (x0 + x1) / 2;
+        w.set(dx, y1 - 1, g + 1, world::AIR);
+        w.set(dx, y1 - 1, g + 2, world::AIR);
+    }
+    // The roof: layers that step in along x, overhanging by one.
+    let mut k = 0;
+    while k < 6 {
+        let a = x0 - 1 + k;
+        let b = x1 + 1 - k;
+        if a >= b {
+            break;
+        }
+        w.fill(a, y0 - 1, g + 4 + k, b, y1 + 1, g + 5 + k, world::ROOF);
+        k += 1;
+    }
+    lights.push(lamp(x1, y1, g + 2, 8, PAPER_GLOW, 220));
+}
+
+fn torii(w: &mut World, x0: i32, y: i32, x1: i32) {
+    let g = w.ground(x0, y);
+    let mut z = g + 1;
+    while z <= g + 5 {
+        w.set(x0, y, z, world::TORII);
+        w.set(x1, y, z, world::TORII);
+        z += 1;
+    }
+    w.fill(x0, y, g + 4, x1 + 1, y + 1, g + 5, world::TORII);
+    w.fill(x0 - 1, y, g + 6, x1 + 2, y + 1, g + 7, world::TORII);
+    w.set(x0 - 2, y, g + 7, world::TORII);
+    w.set(x1 + 2, y, g + 7, world::TORII);
+}
+
+fn cherry(w: &mut World, x: i32, y: i32, seed: u32) {
+    let g = w.ground(x, y);
+    w.fill(x, y, g + 1, x + 1, y + 1, g + 4, world::BARK);
+    let mut dz = 0;
+    while dz <= 3 {
+        let mut dy = -3;
+        while dy <= 3 {
+            let mut dx = -3;
+            while dx <= 3 {
+                let d = dx * dx + dy * dy + (dz - 1) * (dz - 1) * 2;
+                let hole = color::hash((x + dx) as u32, (y + dy) as u32, seed + dz as u32) % 7 == 0;
+                if d <= 9 && !hole {
+                    w.set(x + dx, y + dy, g + 4 + dz, world::BLOSSOM);
+                }
+                dx += 1;
+            }
+            dy += 1;
+        }
+        dz += 1;
+    }
+}
+
+fn pine(w: &mut World, x: i32, y: i32) {
+    let g = w.ground(x, y);
+    w.fill(x, y, g + 1, x + 1, y + 1, g + 3, world::BARK);
+    let mut k = 0;
+    while k < 5 {
+        let r = 2 - k / 2;
+        w.fill(x - r, y - r, g + 3 + k, x + r + 1, y + r + 1, g + 4 + k, world::PINE);
+        k += 1;
+    }
+}
+
+/// Kawabe, the village by the river: the hub.
+pub fn kawabe() -> Scene {
+    let mut w = World::new();
+    let mut lights: Vec<Light> = Vec::new();
+
+    // Ground and river.
+    let mut y = 0;
+    while y < world::D as i32 {
+        let mut x = 0;
+        while x < world::W as i32 {
+            if y >= RIVER_Y0 && y <= RIVER_Y1 {
+                w.set(x, y, 0, world::STONE);
+                w.set(x, y, 1, world::WATER);
+            } else {
+                let h = kawabe_height(x, y);
+                w.fill(x, y, 0, x + 1, y + 1, h, world::DIRT);
+                let n = color::hash(x as u32, y as u32, 11) % 23;
+                let top = if y == RIVER_Y0 - 1 || y == RIVER_Y1 + 1 {
+                    world::SAND
+                } else if n == 0 {
+                    world::DIRT
+                } else {
+                    world::GRASS
+                };
+                w.set(x, y, h, top);
+                if y > RIVER_Y1 + 1 && n == 3 {
+                    w.set(x, y, h + 1, world::REED);
+                }
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+
+    // The main path, from the bridge north to the shrine.
+    let mut py = 6;
+    while py < RIVER_Y0 {
+        let mut px = BRIDGE_X0;
+        while px < BRIDGE_X1 {
+            let g = w.ground(px, py);
+            w.set(px, py, g, world::PATH);
+            px += 1;
+        }
+        py += 1;
+    }
+    // A side path to the east.
+    let mut px = BRIDGE_X1;
+    while px < 52 {
+        let g = w.ground(px, 31);
+        w.set(px, 31, g, world::PATH);
+        px += 1;
+    }
+    // South of the river, the path continues to the edge of the world.
+    let mut py = RIVER_Y1 + 1;
+    while py < world::D as i32 {
+        let mut px = BRIDGE_X0;
+        while px < BRIDGE_X1 {
+            w.set(px, py, GROUND, world::PATH);
+            px += 1;
+        }
+        py += 1;
+    }
+
+    // The vermilion bridge, arched.
+    let mut by = RIVER_Y0 - 1;
+    while by <= RIVER_Y1 + 1 {
+        let deck = if by >= RIVER_Y0 + 2 && by <= RIVER_Y1 - 2 { GROUND + 1 } else { GROUND };
+        let mut bx = BRIDGE_X0;
+        while bx < BRIDGE_X1 {
+            w.set(bx, by, deck, world::PLANK);
+            bx += 1;
+        }
+        if by >= RIVER_Y0 && by <= RIVER_Y1 && by % 2 == 0 {
+            w.set(BRIDGE_X0 - 1, by, deck + 1, world::TORII);
+            w.set(BRIDGE_X1, by, deck + 1, world::TORII);
+        }
+        if by >= RIVER_Y0 && by <= RIVER_Y1 {
+            w.set(BRIDGE_X0 - 1, by, deck, world::TORII);
+            w.set(BRIDGE_X1, by, deck, world::TORII);
+        }
+        by += 1;
+    }
+
+    // The shrine on the hill.
+    let sg = w.ground(21, 3);
+    w.fill(16, 1, sg + 1, 27, 6, sg + 2, world::STONE);
+    house(&mut w, &mut lights, 18, 1, 25, 5, false);
+    stone_lantern(&mut w, &mut lights, 17, 7);
+    stone_lantern(&mut w, &mut lights, 25, 7);
+
+    torii(&mut w, BRIDGE_X0 - 1, 11, BRIDGE_X1);
+
+    // Houses along the path.
+    house(&mut w, &mut lights, 9, 16, 16, 22, true);
+    house(&mut w, &mut lights, 8, 26, 16, 33, true);
+    house(&mut w, &mut lights, 27, 21, 35, 28, false);
+    house(&mut w, &mut lights, 30, 34, 38, 40, false);
+    house(&mut w, &mut lights, 42, 24, 49, 29, false);
+
+    // Stone lanterns line the path.
+    let mut ly = 14;
+    while ly < RIVER_Y0 - 1 {
+        stone_lantern(&mut w, &mut lights, BRIDGE_X0 - 2, ly);
+        stone_lantern(&mut w, &mut lights, BRIDGE_X1 + 1, ly + 3);
+        ly += 7;
+    }
+
+    cherry(&mut w, 40, 12, 1);
+    cherry(&mut w, 50, 18, 2);
+    cherry(&mut w, 5, 38, 3);
+    cherry(&mut w, 46, 36, 4);
+    cherry(&mut w, 30, 9, 5);
+    pine(&mut w, 8, 56);
+    pine(&mut w, 14, 60);
+    pine(&mut w, 34, 57);
+    pine(&mut w, 44, 61);
+    pine(&mut w, 54, 55);
+    pine(&mut w, 58, 8);
+    pine(&mut w, 4, 8);
+
+    let mut wisps = Vec::new();
+    wisps.push((5, 24));
+    wisps.push((44, 33));
+    wisps.push((53, 21));
+    wisps.push((40, 58));
+    wisps.push((28, 40));
+
+    let mut floats = Vec::new();
+    floats.push((3 * 16, RIVER_Y0 + 1));
+    floats.push((17 * 16, RIVER_Y0 + 4));
+    floats.push((29 * 16, RIVER_Y0 + 2));
+    floats.push((41 * 16, RIVER_Y0 + 5));
+    floats.push((52 * 16, RIVER_Y0 + 3));
+    floats.push((60 * 16, RIVER_Y0 + 1));
+
+    Scene {
+        world: w,
+        lights,
+        spawn: (21, 57),
+        wisps,
+        gate: (BRIDGE_X0 - 1, 10, BRIDGE_X1, 12),
+        floats,
+    }
+}

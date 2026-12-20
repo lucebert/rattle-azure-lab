@@ -1,0 +1,13 @@
+//! AKARI's verified core: the world, the renderer and the game rules. Nothing here does IO;
+//! `app` reads the keys, calls `Game::step` and writes what `ascii` encodes.
+
+#![targets("x86_64-linux")]
+
+pub mod color;
+pub mod world;
+pub mod frame;
+pub mod iso;
+pub mod light;
+pub mod ascii;
+pub mod scenes;
+pub mod game;

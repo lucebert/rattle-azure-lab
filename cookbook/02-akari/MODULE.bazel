@@ -1,0 +1,10 @@
+"""AKARI, a voxel ASCII game in pure Rattle. It uses Rattle's Bazel rules from a local checkout."""
+
+module(name = "akari")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    # Rattle's repository is cloned next to this one, in the home folder (see the README).
+    path = "../../../rattle/rattle",
+)

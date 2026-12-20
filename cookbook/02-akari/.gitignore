@@ -1,0 +1,3 @@
+bazel-*
+/akari
+MODULE.bazel.lock

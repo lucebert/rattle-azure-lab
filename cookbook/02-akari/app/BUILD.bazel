@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The proved game. `bazel build //app:akari` proves every crate it uses.
+rattle_binary(
+    name = "akari",
+    o3 = True,
+    deps = [
+        "//core:akari_core",
+        "@rattle//library/std",
+    ],
+)
+
+# The same program, built without its proofs, to play and tune while the proofs are written.
+rattle_binary(
+    name = "akari_unproved",
+    o3 = True,
+    proved = False,
+    deps = [
+        "//core:akari_core",
+        "@rattle//library/std",
+    ],
+)

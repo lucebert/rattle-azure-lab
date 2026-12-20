@@ -1,0 +1,575 @@
+//! The game: its state, the step function and the picture of each moment.
+
+use std::vec::Vec;
+use crate::ascii::Screen;
+use crate::color::{self, Rgb};
+use crate::frame::Frame;
+use crate::iso::{self, Camera};
+use crate::light::Light;
+use crate::scenes::{self, Scene};
+use crate::world;
+
+pub const TITLE: u8 = 0;
+pub const INTRO: u8 = 1;
+pub const PLAY: u8 = 2;
+pub const DAWN: u8 = 3;
+
+// Events for the shell, which turns them into sound.
+pub const EV_STEP: u8 = 1;
+pub const EV_WISP: u8 = 2;
+pub const EV_BELL: u8 = 3;
+pub const EV_TORII: u8 = 4;
+pub const EV_START: u8 = 5;
+pub const EV_DAWN: u8 = 6;
+
+/// Mio's lantern: its radius in 1/16 of a voxel.
+pub const R_MIN: i32 = 16 * 4;
+pub const R_BASE: i32 = 16 * 7;
+pub const R_MAX: i32 = 16 * 14;
+pub const BELL_COOLDOWN: u32 = 40;
+
+const SPEED: i32 = 4;
+const TRAIL: usize = 24;
+
+#[derive(Copy, Clone)]
+pub struct Input {
+    pub dx: i32,
+    pub dy: i32,
+    pub bell: bool,
+    pub start: bool,
+}
+
+pub const NO_INPUT: Input = Input { dx: 0, dy: 0, bell: false, start: false };
+
+#[derive(Copy, Clone)]
+pub struct Actor {
+    pub tx: i32,
+    pub ty: i32,
+    pub x16: i32,
+    pub y16: i32,
+    pub z16: i32,
+}
+
+// Wisp states.
+const IDLE: u8 = 0;
+const FOLLOW: u8 = 1;
+const RISE: u8 = 2;
+const GONE: u8 = 3;
+
+#[derive(Copy, Clone)]
+pub struct Wisp {
+    pub a: Actor,
+    pub state: u8,
+    pub rise: i32,
+    pub order: usize,
+}
+
+#[derive(Drop)]
+pub struct Game {
+    pub phase: u8,
+    pub time: u32,
+    phase_time: u32,
+    scene: Scene,
+    mio: Actor,
+    kon: Actor,
+    wisps: Vec<Wisp>,
+    trail: Vec<(i32, i32)>,
+    pub radius: i32,
+    pub bell_cooldown: u32,
+    held: (i32, i32),
+    held_for: u32,
+    following: usize,
+    freed: usize,
+    floats: Vec<(i32, i32)>,
+    cam: Camera,
+    pub events: Vec<u8>,
+}
+
+fn actor_at(w: &world::World, x: i32, y: i32) -> Actor {
+    Actor { tx: x, ty: y, x16: x * 16 + 8, y16: y * 16 + 8, z16: (w.ground(x, y) + 1) * 16 }
+}
+
+fn approach(v: i32, target: i32, step: i32) -> i32 {
+    if v < target - step { v + step } else if v > target + step { v - step } else { target }
+}
+
+/// Moves an actor's drawn position toward the center of its tile.
+fn glide(a: &mut Actor, w: &world::World, step: i32) {
+    a.x16 = approach(a.x16, a.tx * 16 + 8, step);
+    a.y16 = approach(a.y16, a.ty * 16 + 8, step);
+    a.z16 = approach(a.z16, (w.ground(a.tx, a.ty) + 1) * 16, step);
+}
+
+fn at_rest(a: &Actor) -> bool {
+    a.x16 == a.tx * 16 + 8 && a.y16 == a.ty * 16 + 8
+}
+
+/// Can one step from `(x, y)` to `(nx, ny)`: walkable, at most one voxel up or down, and no
+/// cutting between two blocked corners.
+fn can_step(w: &world::World, x: i32, y: i32, nx: i32, ny: i32) -> bool {
+    if !w.walkable(nx, ny) {
+        return false;
+    }
+    let dz = w.ground(nx, ny) - w.ground(x, y);
+    if dz > 1 || dz < -1 {
+        return false;
+    }
+    if nx != x && ny != y {
+        return w.walkable(nx, y) || w.walkable(x, ny);
+    }
+    true
+}
+
+impl Game {
+    pub fn new() -> Game {
+        let scene = scenes::kawabe();
+        let (sx, sy) = scene.spawn;
+        let mio = actor_at(&scene.world, sx, sy);
+        let kon = actor_at(&scene.world, sx + 1, sy + 1);
+        let mut wisps = Vec::new();
+        let mut i = 0;
+        while i < scene.wisps.len() {
+            let (wx, wy) = scene.wisps[i];
+            wisps.push(Wisp { a: actor_at(&scene.world, wx, wy), state: IDLE, rise: 0, order: 0 });
+            i += 1;
+        }
+        let mut trail = Vec::new();
+        let mut k = 0;
+        while k < TRAIL {
+            trail.push((sx, sy));
+            k += 1;
+        }
+        let mut floats = Vec::new();
+        let mut j = 0;
+        while j < scene.floats.len() {
+            floats.push(scene.floats[j]);
+            j += 1;
+        }
+        Game {
+            phase: TITLE,
+            time: 0,
+            phase_time: 0,
+            scene,
+            mio,
+            kon,
+            wisps,
+            trail,
+            radius: R_BASE,
+            bell_cooldown: 0,
+            held: (0, 0),
+            held_for: 0,
+            following: 0,
+            freed: 0,
+            floats,
+            cam: Camera { x: 0, y: 0 },
+            events: Vec::new(),
+        }
+    }
+
+    fn set_phase(&mut self, p: u8) {
+        self.phase = p;
+        self.phase_time = 0;
+    }
+
+    pub fn step(&mut self, input: Input) {
+        self.time = self.time.wrapping_add(1);
+        self.phase_time = self.phase_time.saturating_add(1);
+        self.events.clear();
+
+        // The river carries its lanterns east.
+        let mut i = 0;
+        while i < self.floats.len() {
+            let (fx, fy) = self.floats[i];
+            let nx = if fx >= world::W as i32 * 16 { 0 } else { fx + 1 };
+            self.floats[i] = (nx, fy);
+            i += 1;
+        }
+
+        if self.phase == TITLE {
+            if input.start || input.bell {
+                self.set_phase(INTRO);
+                self.events.push(EV_START);
+            }
+            return;
+        }
+
+        if input.dx != 0 || input.dy != 0 {
+            self.held = (input.dx, input.dy);
+            self.held_for = 5;
+        } else if self.held_for > 0 {
+            self.held_for -= 1;
+        } else {
+            self.held = (0, 0);
+        }
+
+        // Mio moves one tile at a time, gliding between them.
+        if at_rest(&self.mio) && (self.held.0 != 0 || self.held.1 != 0) {
+            let nx = self.mio.tx + self.held.0;
+            let ny = self.mio.ty + self.held.1;
+            if can_step(&self.scene.world, self.mio.tx, self.mio.ty, nx, ny) {
+                self.mio.tx = nx;
+                self.mio.ty = ny;
+                let mut k = TRAIL - 1;
+                while k > 0 {
+                    if k < self.trail.len() {
+                        self.trail[k] = self.trail[k - 1];
+                    }
+                    k -= 1;
+                }
+                if !self.trail.is_empty() {
+                    self.trail[0] = (nx, ny);
+                }
+                if self.time % 2 == 0 {
+                    self.events.push(EV_STEP);
+                }
+            }
+        }
+        glide(&mut self.mio, &self.scene.world, SPEED);
+
+        // Kon walks two steps behind.
+        if self.trail.len() > 2 {
+            let (kx, ky) = self.trail[2];
+            self.kon.tx = kx;
+            self.kon.ty = ky;
+        }
+        glide(&mut self.kon, &self.scene.world, SPEED - 1);
+
+        // The bell: a ring of light that grows and fades.
+        if self.bell_cooldown > 0 {
+            self.bell_cooldown -= 1;
+        }
+        if input.bell && self.bell_cooldown == 0 {
+            self.bell_cooldown = BELL_COOLDOWN;
+            self.events.push(EV_BELL);
+        }
+        let flash = if self.bell_cooldown > BELL_COOLDOWN - 16 { (self.bell_cooldown - (BELL_COOLDOWN - 16)) as i32 } else { 0 };
+        let r = R_BASE + flash * 6;
+        self.radius = if r > R_MAX { R_MAX } else if r < R_MIN { R_MIN } else { r };
+
+        // Wisps: they join when the lantern reaches them, follow the trail, and rise at the torii.
+        let (g0, g1, g2, g3) = self.scene.gate;
+        let in_gate = self.mio.tx > g0 && self.mio.tx < g2 && self.mio.ty >= g1 && self.mio.ty <= g3;
+        let mut j = 0;
+        while j < self.wisps.len() {
+            let mut wsp = self.wisps[j];
+            if wsp.state == IDLE {
+                let dx = (wsp.a.x16 - self.mio.x16) as i64;
+                let dy = (wsp.a.y16 - self.mio.y16) as i64;
+                let r = self.radius as i64;
+                if dx * dx + dy * dy < r * r {
+                    wsp.state = FOLLOW;
+                    wsp.order = self.following;
+                    self.following += 1;
+                    self.events.push(EV_WISP);
+                }
+            } else if wsp.state == FOLLOW {
+                let slot = 4 + wsp.order * 2;
+                if slot < self.trail.len() {
+                    let (tx, ty) = self.trail[slot];
+                    wsp.a.tx = tx;
+                    wsp.a.ty = ty;
+                }
+                glide(&mut wsp.a, &self.scene.world, SPEED - 1);
+                if in_gate {
+                    wsp.state = RISE;
+                    self.events.push(EV_TORII);
+                }
+            } else if wsp.state == RISE {
+                wsp.rise += 2;
+                if wsp.rise > 16 * 12 {
+                    wsp.state = GONE;
+                    self.freed += 1;
+                }
+            }
+            self.wisps[j] = wsp;
+            j += 1;
+        }
+        if in_gate {
+            self.following = 0;
+        }
+
+        if self.phase == INTRO && self.phase_time > 15 * 14 {
+            self.set_phase(PLAY);
+        }
+        if self.phase == PLAY && self.freed >= self.wisps.len() {
+            self.set_phase(DAWN);
+            self.events.push(EV_DAWN);
+        }
+    }
+
+    fn lights(&self) -> Vec<Light> {
+        let mut ls: Vec<Light> = Vec::new();
+        let mut i = 0;
+        while i < self.scene.lights.len() {
+            ls.push(self.scene.lights[i]);
+            i += 1;
+        }
+        let flicker = (color::hash(self.time / 2, 1, 2) % 30) as u32;
+        if self.phase != TITLE {
+            ls.push(Light {
+                x: self.mio.x16 + 4,
+                y: self.mio.y16 - 4,
+                z: self.mio.z16 + 20,
+                radius: self.radius,
+                color: color::rgb(255, 178, 96),
+                power: 225 + flicker,
+            });
+        }
+        let mut j = 0;
+        while j < self.floats.len() {
+            let (fx, fy) = self.floats[j];
+            ls.push(Light { x: fx, y: fy * 16 + 8, z: 2 * 16 + 4, radius: 16 * 4, color: color::rgb(255, 150, 70), power: 200 });
+            j += 1;
+        }
+        let mut k = 0;
+        while k < self.wisps.len() {
+            let wsp = self.wisps[k];
+            if wsp.state != GONE {
+                ls.push(Light {
+                    x: wsp.a.x16,
+                    y: wsp.a.y16,
+                    z: wsp.a.z16 + 24 + wsp.rise,
+                    radius: 16 * 3,
+                    color: color::rgb(90, 170, 255),
+                    power: 200,
+                });
+            }
+            k += 1;
+        }
+        ls
+    }
+
+    /// Draws the moment into the frame, then into the screen's cells, with the text on top.
+    pub fn render(&mut self, f: &mut Frame, s: &mut Screen) {
+        // The camera follows Mio; on the title it drifts along the village.
+        let (fx, fy) = if self.phase == TITLE {
+            let t = (self.time % 1600) as i32;
+            let along = if t < 800 { t } else { 1600 - t };
+            (14 * 16 + along / 3, 40 * 16 - along / 2)
+        } else {
+            (self.mio.x16, self.mio.y16)
+        };
+        let (px, py) = iso::project16(fx, fy, 3 * 16, Camera { x: 0, y: 0 });
+        let want = Camera { x: px - f.w as i32 / 2, y: py - f.h as i32 * 3 / 5 };
+        self.cam = Camera { x: (self.cam.x * 7 + want.x) / 8, y: (self.cam.y * 7 + want.y) / 8 };
+        if self.time < 2 {
+            self.cam = want;
+        }
+        let cam = self.cam;
+
+        let dawn = if self.phase == DAWN { if self.phase_time > 255 { 255 } else { self.phase_time } } else { 0 };
+        let sky_top = color::mix(color::rgb(10, 14, 44), color::rgb(70, 90, 160), dawn);
+        let sky_low = color::mix(color::rgb(58, 44, 104), color::rgb(250, 160, 120), dawn);
+        let ambient = color::mix(color::rgb(46, 54, 96), color::rgb(190, 170, 170), dawn);
+        iso::draw_sky(f, sky_top, sky_low, self.time, f.w as i32 * 3 / 4, f.h as i32 / 6);
+
+        let lights = self.lights();
+        iso::draw_world(f, &self.scene.world, cam, &lights, ambient, self.time);
+
+        // Floating lanterns on the river.
+        let mut i = 0;
+        while i < self.floats.len() {
+            let (lx, ly) = self.floats[i];
+            let (sx, sy) = iso::project16(lx, ly * 16 + 8, 2 * 16, cam);
+            let d = iso::depth(lx / 16, ly, 2) + 2;
+            iso::draw_sprite(f, &FLOAT_SPRITE, b"pf", &[color::rgb(255, 200, 120), color::rgb(140, 60, 30)], sx, sy, d, 255);
+            iso::glow(f, sx, sy - 6, 16, color::rgb(255, 150, 60), 120);
+            i += 1;
+        }
+
+        // Fireflies over the south bank.
+        let mut k: u32 = 0;
+        while k < 26 {
+            let h = color::hash(k, 5, 9);
+            let bx = (h % 60) as i32 * 16;
+            let by = (52 + (h / 60) % 11) as i32 * 16;
+            let t = self.time.wrapping_add(h % 97);
+            let wob_x = ((t % 64) as i32 - 32).abs() - 16;
+            let wob_y = (((t / 2 + k * 7) % 48) as i32 - 24).abs() - 12;
+            let on = (t / 6 + k) % 5 != 0;
+            if on {
+                let (sx, sy) = iso::project16(bx + wob_x, by + wob_y, 3 * 16 + (k as i32 % 3) * 8, cam);
+                let d = iso::depth(bx / 16, by / 16, 3);
+                f.put(sx, sy, d, color::rgb(210, 255, 120));
+                f.put(sx + 1, sy, d, color::rgb(210, 255, 120));
+                iso::glow(f, sx, sy, 6, color::rgb(170, 255, 90), 100);
+            }
+            k += 1;
+        }
+
+        // Wisps, Kon and Mio.
+        let mut j = 0;
+        while j < self.wisps.len() {
+            let wsp = self.wisps[j];
+            if wsp.state != GONE {
+                let bob = ((self.time.wrapping_add(j as u32 * 13) % 40) as i32 - 20).abs() / 3;
+                let (sx, sy) = iso::project16(wsp.a.x16, wsp.a.y16, wsp.a.z16 + 20 + bob + wsp.rise, cam);
+                let d = iso::depth(wsp.a.tx, wsp.a.ty, wsp.a.z16 / 16 + 1) + 3;
+                let fade = if wsp.state == RISE { 255 - (wsp.rise as u32 * 255 / (16 * 12 + 1)) } else { 255 };
+                iso::glow(f, sx, sy - 6, 18, color::rgb(80, 160, 255), 150 * fade / 255);
+                iso::draw_sprite(f, &WISP_SPRITE, b"bcw", &[color::rgb(60, 130, 255), color::rgb(150, 220, 255), color::rgb(255, 255, 255)], sx, sy, d, fade);
+            }
+            j += 1;
+        }
+        if self.phase != TITLE {
+            let (kx, ky) = iso::project16(self.kon.x16, self.kon.y16, self.kon.z16, cam);
+            let kd = iso::depth(self.kon.tx, self.kon.ty, self.kon.z16 / 16) + 6;
+            
+            iso::draw_sprite(f, &KON_SPRITE, b"wet", &[color::rgb(236, 242, 255), color::rgb(230, 60, 60), color::rgb(255, 255, 255)], kx, ky, kd, 255);
+
+            let (mx, my) = iso::project16(self.mio.x16, self.mio.y16, self.mio.z16, cam);
+            let md = iso::depth(self.mio.tx, self.mio.ty, self.mio.z16 / 16) + 6;
+            iso::draw_sprite(f, &MIO_SPRITE, b"hsrwokL", &MIO_COLORS, mx, my, md, 255);
+            iso::glow(f, mx + 6, my - 8, 12, color::rgb(255, 190, 100), 120);
+        }
+
+        s.from_frame(f);
+        self.overlay(s);
+    }
+
+    fn overlay(&self, s: &mut Screen) {
+        let gold = color::rgb(255, 196, 110);
+        let pale = color::rgb(230, 226, 240);
+        if self.phase == TITLE {
+            let top = s.rows / 5;
+            s.dim_rows(top - if top > 1 { 1 } else { 0 }, top + 9, 110);
+            big_title(s, top);
+            s.text_centered(top + 6, "灯り  a lantern for the way home".as_bytes(), gold, 255);
+            let blink = if (self.time / 10) % 2 == 0 { 255 } else { 120 };
+            s.text_centered(top + 8, b"press SPACE", pale, blink);
+            return;
+        }
+        if self.phase == INTRO {
+            let t = self.phase_time;
+            let row = s.rows - 6;
+            s.dim_rows(row - 1, row + 4, 140);
+            s.text_centered(row, b"The river is dark \xe2\x80\x94", pale, fade(t, 10, 190));
+            s.text_centered(row + 1, b"one paper lantern drifting,", pale, fade(t, 40, 190));
+            s.text_centered(row + 2, b"no flame to follow.", pale, fade(t, 70, 190));
+            return;
+        }
+        if self.phase == PLAY {
+            let row = s.rows - 2;
+            let mut line: Vec<u8> = Vec::new();
+            crate::ascii::push_bytes(&mut line, "  灯 wisps home ".as_bytes());
+            crate::ascii::push_number(&mut line, self.freed as u32);
+            line.push(b'/');
+            crate::ascii::push_number(&mut line, self.wisps.len() as u32);
+            crate::ascii::push_bytes(&mut line, b"   WASD/ZQSD move  \xc2\xb7  SPACE bell  \xc2\xb7  lead the wisps to the torii   X quit");
+            s.dim_rows(row, row + 1, 90);
+            s.text(1, row, &line, gold, 230);
+            if self.phase_time < 15 * 6 {
+                s.text_centered(2, b"Kon the white fox waits by the bridge. Follow him north.", pale, fade(self.phase_time, 0, 60));
+            }
+            return;
+        }
+        // Dawn.
+        let t = self.phase_time;
+        let row = s.rows / 4;
+        s.dim_rows(row - 1, row + 5, 150);
+        s.text_centered(row, b"The torii glows. The wisps are home.", gold, fade(t, 30, 100000));
+        s.text_centered(row + 2, b"Go gently, Grandma.", pale, fade(t, 80, 100000));
+        s.text_centered(row + 3, b"The lantern knows the river.", pale, fade(t, 110, 100000));
+        s.text_centered(row + 4, b"Dawn. The first cicada.", pale, fade(t, 140, 100000));
+    }
+}
+
+/// Fades in over 20 frames from `start`, holds for `hold` frames, fades out over 20.
+fn fade(t: u32, start: u32, hold: u32) -> u32 {
+    if t < start {
+        0
+    } else if t < start + 20 {
+        (t - start) * 255 / 20
+    } else if t < start + 20 + hold {
+        255
+    } else if t < start + 40 + hold {
+        255 - (t - start - 20 - hold) * 255 / 20
+    } else {
+        0
+    }
+}
+
+const LETTERS: [[&[u8]; 5]; 5] = [
+    [b".###.", b"#...#", b"#####", b"#...#", b"#...#"],
+    [b"#...#", b"#..#.", b"###..", b"#..#.", b"#...#"],
+    [b".###.", b"#...#", b"#####", b"#...#", b"#...#"],
+    [b"####.", b"#...#", b"####.", b"#..#.", b"#...#"],
+    [b"#####", b"..#..", b"..#..", b"..#..", b"#####"],
+];
+
+fn big_title(s: &mut Screen, top: usize) {
+    let width = 5 * 12 - 2;
+    let left = if s.cols > width { (s.cols - width) / 2 } else { 0 };
+    let mut l = 0;
+    while l < 5 {
+        let mut r = 0;
+        while r < 5 {
+            let row = LETTERS[l][r];
+            let c = color::mix(color::rgb(255, 214, 120), color::rgb(230, 70, 40), (r * 50) as u32);
+            let mut x = 0;
+            while x < row.len() {
+                if row[x] == b'#' {
+                    let col = left + l * 12 + x * 2;
+                    s.text(col, top + r, "██".as_bytes(), c, 255);
+                }
+                x += 1;
+            }
+            r += 1;
+        }
+        l += 1;
+    }
+}
+
+const MIO_SPRITE: [&[u8]; 14] = [
+    b"..hhhh..",
+    b".hhhhhh.",
+    b".hhsshh.",
+    b".hssssh.",
+    b"..ssss..",
+    b".rrrrr.k",
+    b"rrwrrrsk",
+    b"rroooo.k",
+    b"rrrrwr.L",
+    b".rrrrrLL",
+    b".rwrrrLL",
+    b".rrrrr.L",
+    b".rrrwr..",
+    b"..s..s..",
+];
+
+const MIO_COLORS: [Rgb; 7] = [
+    Rgb { r: 26, g: 22, b: 34 },
+    Rgb { r: 246, g: 206, b: 176 },
+    Rgb { r: 214, g: 48, b: 62 },
+    Rgb { r: 252, g: 236, b: 226 },
+    Rgb { r: 246, g: 176, b: 60 },
+    Rgb { r: 70, g: 46, b: 30 },
+    Rgb { r: 255, g: 214, b: 130 },
+];
+
+const KON_SPRITE: [&[u8]; 8] = [
+    b"w...w...",
+    b"ww.ww...",
+    b"wwwww...",
+    b"wewew...",
+    b".www...t",
+    b".wwwwwtt",
+    b".wwwwwt.",
+    b".w..w...",
+];
+
+const WISP_SPRITE: [&[u8]; 6] = [
+    b"..b..",
+    b".bcb.",
+    b"bcwcb",
+    b"bcwcb",
+    b".bcb.",
+    b"..b..",
+];
+
+const FLOAT_SPRITE: [&[u8]; 4] = [
+    b".pp.",
+    b"pppp",
+    b"pppp",
+    b"ffff",
+];

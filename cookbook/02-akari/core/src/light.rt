@@ -1,0 +1,59 @@
+//! Point lights. Positions are in 1/16 of a voxel, so a lantern carried by Mio moves smoothly.
+
+use crate::color::Rgb;
+
+#[derive(Copy, Clone)]
+pub struct Light {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// In 1/16 of a voxel, at most `MAX_RADIUS`.
+    pub radius: i32,
+    pub color: Rgb,
+    /// Brightness at the center, in `0..=255`.
+    pub power: u32,
+}
+
+pub const MAX_RADIUS: i32 = 16 * 24;
+
+/// How much of `l` reaches the point, in `0..=255`. Zero outside its radius; smooth falloff.
+pub fn reach(l: &Light, x: i32, y: i32, z: i32) -> u32 {
+    let r = if l.radius < 1 { 1 } else if l.radius > MAX_RADIUS { MAX_RADIUS } else { l.radius };
+    let dx = clamp_axis(x - l.x);
+    let dy = clamp_axis(y - l.y);
+    let dz = clamp_axis(z - l.z);
+    let d2 = dx * dx + dy * dy + dz * dz;
+    let r2 = r * r;
+    if d2 >= r2 {
+        return 0;
+    }
+    let t = ((r2 - d2) as u32 * 256 / r2 as u32) as u32;
+    let p = if l.power > 255 { 255 } else { l.power };
+    p * t * t / 65536
+}
+
+fn clamp_axis(d: i32) -> i32 {
+    if d > 4096 { 4096 } else if d < -4096 { -4096 } else { d }
+}
+
+/// The light falling on a point: `ambient` plus every light that reaches it, saturating at white.
+pub fn light_at(lights: &[Light], x: i32, y: i32, z: i32, ambient: Rgb) -> Rgb {
+    let mut r = ambient.r as u32;
+    let mut g = ambient.g as u32;
+    let mut b = ambient.b as u32;
+    let mut i = 0;
+    while i < lights.len() {
+        let k = reach(&lights[i], x, y, z);
+        if k > 0 {
+            r += lights[i].color.r as u32 * k / 255;
+            g += lights[i].color.g as u32 * k / 255;
+            b += lights[i].color.b as u32 * k / 255;
+        }
+        i += 1;
+    }
+    Rgb {
+        r: if r > 255 { 255 } else { r as u8 },
+        g: if g > 255 { 255 } else { g as u8 },
+        b: if b > 255 { 255 } else { b as u8 },
+    }
+}

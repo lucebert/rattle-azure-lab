@@ -1,0 +1,72 @@
+//! Colors as three bytes, and the few operations the renderer needs. Integers only.
+
+#[derive(Copy, Clone)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+pub const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 };
+
+pub const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb { r, g, b }
+}
+
+/// Each channel times `k / 255`: never brighter than `c`.
+pub fn scale(c: Rgb, k: u32) -> Rgb {
+    let k = if k > 255 { 255 } else { k };
+    Rgb {
+        r: (c.r as u32 * k / 255) as u8,
+        g: (c.g as u32 * k / 255) as u8,
+        b: (c.b as u32 * k / 255) as u8,
+    }
+}
+
+/// From `a` at `t = 0` to `b` at `t = 256`; each channel stays between the two.
+pub fn mix(a: Rgb, b: Rgb, t: u32) -> Rgb {
+    let t = if t > 256 { 256 } else { t };
+    let u = 256 - t;
+    Rgb {
+        r: ((a.r as u32 * u + b.r as u32 * t) / 256) as u8,
+        g: ((a.g as u32 * u + b.g as u32 * t) / 256) as u8,
+        b: ((a.b as u32 * u + b.b as u32 * t) / 256) as u8,
+    }
+}
+
+fn add_channel(a: u8, b: u32) -> u8 {
+    let s = a as u32 + b;
+    if s > 255 { 255 } else { s as u8 }
+}
+
+/// Adds `light`, scaled by `k / 255`, saturating at white.
+pub fn add_light(c: Rgb, light: Rgb, k: u32) -> Rgb {
+    let l = scale(light, k);
+    Rgb { r: add_channel(c.r, l.r as u32), g: add_channel(c.g, l.g as u32), b: add_channel(c.b, l.b as u32) }
+}
+
+/// Multiplies two colors channel by channel, as a light falling on a surface.
+pub fn modulate(c: Rgb, light: Rgb) -> Rgb {
+    Rgb {
+        r: (c.r as u32 * light.r as u32 / 255) as u8,
+        g: (c.g as u32 * light.g as u32 / 255) as u8,
+        b: (c.b as u32 * light.b as u32 / 255) as u8,
+    }
+}
+
+/// Perceived brightness, in `0..=255`.
+pub fn luma(c: Rgb) -> u32 {
+    (2 * c.r as u32 + 5 * c.g as u32 + c.b as u32) / 8
+}
+
+pub fn max_channel(c: Rgb) -> u32 {
+    let m = if c.r > c.g { c.r } else { c.g };
+    (if m > c.b { m } else { c.b }) as u32
+}
+
+/// A small integer hash, for texture and stars. Wrapping on purpose.
+pub fn hash(x: u32, y: u32, z: u32) -> u32 {
+    let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ z.wrapping_mul(2246822519);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    h ^ (h >> 16)
+}

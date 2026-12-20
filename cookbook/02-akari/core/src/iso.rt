@@ -1,0 +1,351 @@
+//! Isometric drawing. The world corner `(X, Y, Z)` lands on the pixel
+//! `((X - Y) * TW / 2, (X + Y) * TH / 2 - Z * TH)`, minus the camera. Every pixel goes through
+//! `Frame::put`, so nothing here can write outside the frame.
+
+use crate::color::{self, Rgb};
+use crate::frame::Frame;
+use crate::light::{self, Light};
+use crate::world::{self, World};
+use std::vec::Vec;
+
+pub const TW: i32 = 12;
+pub const TH: i32 = 6;
+/// The box around a voxel is `TW` wide and `BOX_H` tall: the top diamond, then the two sides.
+pub const BOX_H: i32 = 2 * TH;
+/// Sprites are drawn with each of their pixels as a `SPRITE_SCALE` square.
+pub const SPRITE_SCALE: i32 = 2;
+
+#[derive(Copy, Clone)]
+pub struct Camera {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Which face of a voxel's box the pixel `(px, py)` shows: 1 top, 2 left (+y side),
+/// 3 right (+x side), 0 none. Adds 4 on the rim of a face, which is drawn darker.
+fn face_at(px: i32, py: i32) -> u8 {
+    let f = plain_face(px, py);
+    if f == 0 {
+        return 0;
+    }
+    let rim = plain_face(px - 1, py) != f || plain_face(px + 1, py) != f || plain_face(px, py - 1) != f || plain_face(px, py + 1) != f;
+    if rim { f + 4 } else { f }
+}
+
+fn in_diamond(px: i32, py: i32) -> bool {
+    let ax = (2 * px + 1 - TW).abs();
+    let ay = (2 * py + 1 - TH).abs();
+    ax * TH + ay * TW <= TW * TH
+}
+
+fn plain_face(px: i32, py: i32) -> u8 {
+    if px < 0 || py < 0 || px >= TW || py >= BOX_H {
+        return 0;
+    }
+    if in_diamond(px, py) {
+        return 1;
+    }
+    let side = (py >= TH / 2 && py < TH / 2 + TH) || in_diamond(px, py - TH);
+    if !side {
+        0
+    } else if px < TW / 2 {
+        2
+    } else {
+        3
+    }
+}
+
+/// The faces of every pixel of a box, computed once per frame.
+pub fn face_table() -> Vec<u8> {
+    let mut t = Vec::new();
+    let mut py = 0;
+    while py < BOX_H {
+        let mut px = 0;
+        while px < TW {
+            t.push(face_at(px, py));
+            px += 1;
+        }
+        py += 1;
+    }
+    t
+}
+
+/// Base colors, lit by white, indexed by voxel kind.
+const PALETTE: [Rgb; world::KINDS] = [
+    Rgb { r: 0, g: 0, b: 0 },       // air
+    Rgb { r: 74, g: 128, b: 62 },   // grass
+    Rgb { r: 112, g: 82, b: 56 },   // dirt
+    Rgb { r: 158, g: 142, b: 112 }, // path
+    Rgb { r: 126, g: 126, b: 132 }, // stone
+    Rgb { r: 128, g: 74, b: 42 },   // wood
+    Rgb { r: 62, g: 70, b: 96 },    // roof
+    Rgb { r: 226, g: 212, b: 178 }, // paper
+    Rgb { r: 255, g: 196, b: 112 }, // lit paper
+    Rgb { r: 34, g: 70, b: 124 },   // water
+    Rgb { r: 232, g: 238, b: 248 }, // snow
+    Rgb { r: 246, g: 160, b: 196 }, // blossom
+    Rgb { r: 84, g: 58, b: 46 },    // bark
+    Rgb { r: 214, g: 44, b: 32 },   // torii
+    Rgb { r: 255, g: 186, b: 86 },  // lantern
+    Rgb { r: 34, g: 82, b: 58 },    // pine
+    Rgb { r: 150, g: 106, b: 64 },  // plank
+    Rgb { r: 176, g: 160, b: 124 }, // sand
+    Rgb { r: 214, g: 74, b: 30 },   // maple
+    Rgb { r: 255, g: 164, b: 72 },  // floating lantern
+    Rgb { r: 96, g: 120, b: 64 },   // reed
+];
+
+pub fn base_color(v: u8) -> Rgb {
+    let i = v as usize;
+    if i < world::KINDS { PALETTE[i] } else { PALETTE[0] }
+}
+
+/// The depth of a voxel: nearer voxels have more. Zero is the sky.
+pub fn depth(x: i32, y: i32, z: i32) -> u16 {
+    let d = (x + y + z) * 4 + 8;
+    if d < 1 { 1 } else if d > 60000 { 60000 } else { d as u16 }
+}
+
+/// The screen position of a world point given in 1/16 of a voxel.
+pub fn project16(x16: i32, y16: i32, z16: i32, cam: Camera) -> (i32, i32) {
+    ((x16 - y16) * (TW / 2) / 16 - cam.x, ((x16 + y16) * (TH / 2) - z16 * TH) / 16 - cam.y)
+}
+
+fn shade(c: Rgb, face: u8) -> Rgb {
+    if face == 1 { c } else if face == 2 { color::scale(c, 160) } else { color::scale(c, 100) }
+}
+
+fn exposed(w: &World, x: i32, y: i32, z: i32) -> bool {
+    !world::is_solid(w.get(x, y, z))
+}
+
+/// Draws every voxel with a visible face, back to front.
+pub fn draw_world(f: &mut Frame, w: &World, cam: Camera, lights: &[Light], ambient: Rgb, time: u32) {
+    let fw = f.w as i32;
+    let fh = f.h as i32;
+    let faces = face_table();
+    let mut z: i32 = 0;
+    while z < world::H as i32 {
+        let mut y: i32 = 0;
+        while y < world::D as i32 {
+            let mut x: i32 = 0;
+            while x < world::W as i32 {
+                let v = w.get(x, y, z);
+                if v != world::AIR {
+                    let bx = (x - y) * (TW / 2) - TW / 2 - cam.x;
+                    let by = (x + y) * (TH / 2) - z * TH - TH - cam.y;
+                    if bx > -TW && by > -BOX_H && bx < fw && by < fh {
+                        let top = exposed(w, x, y, z + 1);
+                        let left = exposed(w, x, y + 1, z);
+                        let right = exposed(w, x + 1, y, z);
+                        if top || left || right {
+                            draw_voxel(f, w, &faces, x, y, z, v, bx, by, top, left, right, lights, ambient, time);
+                        }
+                    }
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+}
+
+fn draw_voxel(
+    f: &mut Frame,
+    w: &World,
+    faces: &[u8],
+    x: i32,
+    y: i32,
+    z: i32,
+    v: u8,
+    bx: i32,
+    by: i32,
+    top: bool,
+    left: bool,
+    right: bool,
+    lights: &[Light],
+    ambient: Rgb,
+    time: u32,
+) {
+    let d = depth(x, y, z);
+    let base = base_color(v);
+    let vh = color::hash(x as u32, y as u32, z as u32);
+    // Each voxel varies a little, so a field of grass is not one flat color.
+    let wobble = 216 + (vh % 40);
+    let mut lit = if world::is_emissive(v) {
+        let flicker = 220 + (color::hash(x as u32, y as u32, time / 3) % 36);
+        color::scale(base, flicker)
+    } else {
+        let l = light::light_at(lights, x * 16 + 8, y * 16 + 8, z * 16 + 16, ambient);
+        color::modulate(color::scale(base, wobble), l)
+    };
+    if v == world::WATER {
+        // Ripples: a slow band of moonlight drifting across the river.
+        let phase = ((x * 3 + y * 5) as u32 + time / 2) % 24;
+        if phase < 3 {
+            lit = color::add_light(lit, color::rgb(120, 150, 210), 90);
+        }
+    }
+    // A voxel that sits on the ground gets a soft contact shadow at the foot of its sides.
+    let below_air = !world::is_solid(w.get(x, y, z - 1));
+    let mut py = 0;
+    while py < BOX_H {
+        let mut px = 0;
+        while px < TW {
+            let i = (py * TW + px) as usize;
+            let code = if i < faces.len() { faces[i] } else { 0 };
+            let face = if code > 4 { code - 4 } else { code };
+            let shown = (face == 1 && top) || (face == 2 && left) || (face == 3 && right);
+            if shown {
+                let mut c = shade(lit, face);
+                if code > 4 && face != 1 && !world::is_emissive(v) {
+                    c = color::scale(c, 150);
+                }
+                if face != 1 && py >= BOX_H - 3 && !below_air {
+                    c = color::scale(c, 190);
+                }
+                f.put(bx + px, by + py, d, c);
+            }
+            px += 1;
+        }
+        py += 1;
+    }
+}
+
+/// The night sky: a gradient, stars that twinkle, and the moon.
+pub fn draw_sky(f: &mut Frame, top: Rgb, bottom: Rgb, time: u32, moon_x: i32, moon_y: i32) {
+    let h = f.h;
+    let mut y = 0;
+    while y < h {
+        let t = if h > 1 { (y * 256 / h) as u32 } else { 0 };
+        f.clear_row(y, color::mix(top, bottom, t));
+        y += 1;
+    }
+    let mut sy = 0;
+    while sy < h {
+        let mut sx = 0;
+        while sx < f.w {
+            let s = color::hash(sx as u32, sy as u32, 7);
+            if s % 173 == 0 {
+                let tw = color::hash(sx as u32, sy as u32, time / 4) % 100;
+                let b = if tw < 20 { 120 } else { 200 + (s % 56) };
+                f.put(sx as i32, sy as i32, 0, color::rgb(b as u8, b as u8, (b + 20).min(255) as u8));
+            }
+            sx += 1;
+        }
+        sy += 1;
+    }
+    // The moon, with a halo.
+    let r = 14;
+    let mut dy = -r * 3;
+    while dy <= r * 3 {
+        let mut dx = -r * 3;
+        while dx <= r * 3 {
+            let d2 = dx * dx + dy * dy * 4;
+            if d2 <= r * r {
+                let crater = color::hash((dx + 40) as u32, (dy + 40) as u32, 3) % 30;
+                let k = 225 + crater;
+                f.put(moon_x + dx, moon_y + dy, 0, color::scale(color::rgb(250, 244, 218), k));
+            } else if d2 <= r * r * 9 {
+                let t = ((r * r * 9 - d2) * 70 / (r * r * 8)) as u32;
+                f.blend(moon_x + dx, moon_y + dy, color::rgb(160, 170, 210), t);
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+}
+
+fn sprite_cell(rows: &[&[u8]], r: i32, c: i32) -> bool {
+    if r < 0 || c < 0 || r as usize >= rows.len() {
+        return false;
+    }
+    let row = rows[r as usize];
+    (c as usize) < row.len() && row[c as usize] != b'.'
+}
+
+/// Draws a sprite given as rows of letters, each letter a color from `colors` (`.` is clear),
+/// with a dark outline so it stands out from the ground. `(sx, sy)` is the bottom center.
+pub fn draw_sprite(f: &mut Frame, rows: &[&[u8]], keys: &[u8], colors: &[Rgb], sx: i32, sy: i32, d: u16, k: u32) {
+    let n = rows.len() as i32;
+    let sc = SPRITE_SCALE;
+    let mut wmax = 0;
+    let mut q = 0;
+    while q < rows.len() {
+        if rows[q].len() as i32 > wmax {
+            wmax = rows[q].len() as i32;
+        }
+        q += 1;
+    }
+    let left = sx - wmax * sc / 2;
+    let top = sy - n * sc + 1;
+    let ink = color::scale(color::rgb(14, 10, 20), k);
+    // The outline: clear cells next to a filled one, drawn one pixel wide.
+    let mut r = -1;
+    while r <= n {
+        let mut c = -1;
+        while c <= wmax {
+            if !sprite_cell(rows, r, c) {
+                let near = sprite_cell(rows, r - 1, c) || sprite_cell(rows, r + 1, c) || sprite_cell(rows, r, c - 1) || sprite_cell(rows, r, c + 1);
+                if near {
+                    let mut a = 0;
+                    while a < sc * sc {
+                        let px = left + c * sc + a % sc;
+                        let py = top + r * sc + a / sc;
+                        // Only the pixels that touch the sprite, so the line stays thin.
+                        let touch_x = (c >= 0 && sprite_cell(rows, r, c - 1) && a % sc == 0) || (sprite_cell(rows, r, c + 1) && a % sc == sc - 1);
+                        let touch_y = (sprite_cell(rows, r - 1, c) && a / sc == 0) || (sprite_cell(rows, r + 1, c) && a / sc == sc - 1);
+                        if touch_x || touch_y {
+                            f.put(px, py, d, ink);
+                        }
+                        a += 1;
+                    }
+                }
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    let mut r2 = 0;
+    while r2 < rows.len() {
+        let row = rows[r2];
+        let mut c2 = 0;
+        while c2 < row.len() {
+            let ch = row[c2];
+            if ch != b'.' {
+                let mut j = 0;
+                while j < keys.len() && j < colors.len() {
+                    if keys[j] == ch {
+                        let mut a = 0;
+                        while a < sc * sc {
+                            f.put(left + c2 as i32 * sc + a % sc, top + r2 as i32 * sc + a / sc, d, color::scale(colors[j], k));
+                            a += 1;
+                        }
+                    }
+                    j += 1;
+                }
+            }
+            c2 += 1;
+        }
+        r2 += 1;
+    }
+}
+
+/// A soft round glow painted over whatever is there.
+pub fn glow(f: &mut Frame, cx: i32, cy: i32, radius: i32, c: Rgb, strength: u32) {
+    let r = if radius < 1 { 1 } else if radius > 64 { 64 } else { radius };
+    let mut dy = -r;
+    while dy <= r {
+        let mut dx = -r * 2;
+        while dx <= r * 2 {
+            let d2 = dx * dx / 4 + dy * dy;
+            if d2 < r * r {
+                let t = ((r * r - d2) as u32 * strength / (r * r) as u32) as u32;
+                f.blend(cx + dx, cy + dy, c, t * t / 256);
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+}

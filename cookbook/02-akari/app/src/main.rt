@@ -1,0 +1,240 @@
+//! The shell around AKARI's core: it reads keys, steps the game, writes the picture and the
+//! sound cues, and keeps time. It holds no game logic. `play.sh` puts the terminal in raw,
+//! non-blocking mode (`stty raw -echo min 0 time 0`) and passes its size in COLUMNS and LINES.
+
+#![targets("x86_64-linux")]
+
+use std::os::linux;
+use std::vec::Vec;
+use akari_core::ascii::{self, Screen};
+use akari_core::frame::Frame;
+use akari_core::game::{self, Game, Input};
+
+const FRAME_NANOS: u64 = 66_000_000;
+
+fn env_number(name: &str, fallback: usize, low: usize, high: usize) -> usize {
+    let n = match std::env::var(name) {
+        Ok(text) => {
+            let bytes = text.as_bytes();
+            let mut v: usize = 0;
+            let mut ok = !bytes.is_empty();
+            let mut i = 0;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b >= b'0' && b <= b'9' && v < 100_000 {
+                    v = v * 10 + (b - b'0') as usize;
+                } else {
+                    ok = false;
+                }
+                i += 1;
+            }
+            if ok { v } else { fallback }
+        }
+        Err(_) => fallback,
+    };
+    if n < low { low } else if n > high { high } else { n }
+}
+
+/// What the keys pressed since the last frame ask for. `quit` is set by X or Ctrl-C.
+fn read_input(quit: &mut bool) -> Input {
+    let mut input = game::NO_INPUT;
+    let mut buf = [0u8; 64];
+    let n = linux::read(0, &mut buf);
+    if n <= 0 {
+        return input;
+    }
+    let n = if n as usize > buf.len() { buf.len() } else { n as usize };
+    let mut i = 0;
+    while i < n {
+        let b = buf[i];
+        // Arrows: ESC [ A..D.
+        if b == 0x1b && i + 2 < n && buf[i + 1] == b'[' {
+            let k = buf[i + 2];
+            if k == b'A' { input.dx = -1; input.dy = -1; }
+            if k == b'B' { input.dx = 1; input.dy = 1; }
+            if k == b'D' { input.dx = -1; input.dy = 1; }
+            if k == b'C' { input.dx = 1; input.dy = -1; }
+            i += 3;
+            continue;
+        }
+        // Up, down, left and right on the screen, for QWERTY (WASD) and AZERTY (ZQSD).
+        if b == b'w' || b == b'W' || b == b'z' || b == b'Z' { input.dx = -1; input.dy = -1; }
+        if b == b's' || b == b'S' { input.dx = 1; input.dy = 1; }
+        if b == b'a' || b == b'A' || b == b'q' || b == b'Q' { input.dx = -1; input.dy = 1; }
+        if b == b'd' || b == b'D' { input.dx = 1; input.dy = -1; }
+        if b == b' ' { input.bell = true; }
+        if b == b'\r' || b == b'\n' || b == b'e' || b == b'E' { input.start = true; }
+        if b == b'x' || b == b'X' || b == 3 { *quit = true; }
+        i += 1;
+    }
+    input
+}
+
+/// Sound cues, as OSC 7701 sequences that the web page turns into audio and terminals ignore.
+fn push_cue(out: &mut Vec<u8>, name: &[u8]) {
+    ascii::push_bytes(out, b"\x1b]7701;");
+    ascii::push_bytes(out, name);
+    out.push(7);
+}
+
+fn push_events(out: &mut Vec<u8>, events: &[u8]) {
+    let mut i = 0;
+    while i < events.len() {
+        let e = events[i];
+        if e == game::EV_STEP { push_cue(out, b"sfx=step"); }
+        if e == game::EV_WISP { push_cue(out, b"sfx=wisp"); }
+        if e == game::EV_BELL { push_cue(out, b"sfx=bell"); }
+        if e == game::EV_TORII { push_cue(out, b"sfx=torii"); }
+        if e == game::EV_START { push_cue(out, b"music=kawabe"); }
+        if e == game::EV_DAWN { push_cue(out, b"music=dawn"); }
+        i += 1;
+    }
+}
+
+#[unconfined]
+fn write_all(bytes: &[u8]) {
+    let mut done = 0;
+    let mut tries = 0;
+    while done < bytes.len() && tries < 1000 {
+        let n = linux::write(1, &bytes[done..]);
+        if n > 0 {
+            done += n as usize;
+        } else {
+            tries += 1;
+        }
+    }
+}
+
+#[unconfined]
+fn now_nanos() -> u64 {
+    let mut t = [0u8; 16];
+    linux::clock_gettime(1, &mut t);
+    let mut secs: u64 = 0;
+    let mut nanos: u64 = 0;
+    let mut i = 8;
+    while i > 0 {
+        i -= 1;
+        secs = (secs << 8) | t[i] as u64;
+        nanos = (nanos << 8) | t[8 + i] as u64;
+    }
+    secs.wrapping_mul(1_000_000_000).wrapping_add(nanos)
+}
+
+#[unconfined]
+fn sleep_nanos(n: u64) {
+    let mut t = [0u8; 16];
+    let secs = n / 1_000_000_000;
+    let nanos = n % 1_000_000_000;
+    let mut i = 0;
+    while i < 8 {
+        t[i] = ((secs >> (8 * i)) & 0xff) as u8;
+        t[8 + i] = ((nanos >> (8 * i)) & 0xff) as u8;
+        i += 1;
+    }
+    linux::nanosleep(Some(&t), None);
+}
+
+/// The terminal's size as (columns, rows), clamped to what the frame can hold, if it can be read.
+#[unconfined]
+fn terminal_size() -> Option<(usize, usize)> {
+    let mut ws = [0u8; 8];
+    let mut r = linux::ioctl_tiocgwinsz(1, 0x5413, &mut ws);
+    if r != 0 {
+        r = linux::ioctl_tiocgwinsz(1, 0, &mut ws);
+    }
+    if r != 0 {
+        return None;
+    }
+    let rows = ws[0] as usize | (ws[1] as usize) << 8;
+    let cols = ws[2] as usize | (ws[3] as usize) << 8;
+    if rows < 10 || cols < 20 {
+        return None;
+    }
+    Some((clamp(cols, 40, 400), clamp(rows, 20, 120)))
+}
+
+fn clamp(v: usize, low: usize, high: usize) -> usize {
+    if v < low { low } else if v > high { high } else { v }
+}
+
+/// A debugging aid: with AKARI_SHOT=N, plays N scripted frames (start, then walk north) and
+/// writes the last framebuffer to standard output as a PPM picture instead of playing.
+#[unconfined]
+fn shot(frames: usize) {
+    let mut frame = Frame::new(env_number("SHOT_W", 400, 40, 1024), env_number("SHOT_H", 240, 20, 512));
+    let mut screen = Screen::new(frame.w / ascii::CW, frame.h / ascii::CH);
+    let mut g = Game::new();
+    let walk = env_number("SHOT_WALK", 0, 0, 1000);
+    let mut i = 0;
+    while i < frames {
+        let mut input = game::NO_INPUT;
+        if i == 1 { input.start = true; }
+        if i > 2 && i < 2 + walk { input.dx = -1; input.dy = -1; }
+        g.step(input);
+        g.render(&mut frame, &mut screen);
+        i += 1;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    ascii::push_bytes(&mut out, b"P6\n");
+    ascii::push_number(&mut out, frame.w as u32);
+    out.push(b' ');
+    ascii::push_number(&mut out, frame.h as u32);
+    ascii::push_bytes(&mut out, b"\n255\n");
+    let mut y = 0;
+    while y < frame.h {
+        let mut x = 0;
+        while x < frame.w {
+            let c = frame.get(x, y);
+            out.push(c.r);
+            out.push(c.g);
+            out.push(c.b);
+            x += 1;
+        }
+        y += 1;
+    }
+    write_all(&out);
+}
+
+#[unconfined]
+fn main() {
+    let shots = env_number("AKARI_SHOT", 0, 0, 100000);
+    if shots > 0 {
+        shot(shots);
+        return;
+    }
+    let (mut cols, mut rows) = match terminal_size() {
+        Some(size) => size,
+        None => (env_number("COLUMNS", 160, 40, 400), env_number("LINES", 50, 20, 120)),
+    };
+    let mut frame = Frame::new(cols * ascii::CW, rows * ascii::CH);
+    let mut screen = Screen::new(cols, rows);
+    let mut g = Game::new();
+    let mut out: Vec<u8> = Vec::new();
+    push_cue(&mut out, b"music=title");
+    let mut quit = false;
+    while !quit {
+        let start = now_nanos();
+        if g.time % 8 == 0 {
+            if let Some((c, r)) = terminal_size() {
+                if c != cols || r != rows {
+                    cols = c;
+                    rows = r;
+                    frame = Frame::new(cols * ascii::CW, rows * ascii::CH);
+                    screen = Screen::new(cols, rows);
+                }
+            }
+        }
+        let input = read_input(&mut quit);
+        g.step(input);
+        g.render(&mut frame, &mut screen);
+        screen.encode(&mut out);
+        push_events(&mut out, &g.events);
+        write_all(&out);
+        out.clear();
+        let spent = now_nanos().wrapping_sub(start);
+        if spent < FRAME_NANOS {
+            sleep_nanos(FRAME_NANOS - spent);
+        }
+    }
+    write_all(b"\x1b[0m\x1b[2J\x1b[H\x1b[?25h");
+}

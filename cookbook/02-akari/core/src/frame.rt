@@ -1,0 +1,78 @@
+//! The framebuffer. `put` is the only way to draw, and it never writes outside the frame.
+
+use std::vec::Vec;
+use crate::color::{Rgb, BLACK};
+
+pub const MAX_W: usize = 1024;
+pub const MAX_H: usize = 512;
+
+#[derive(Drop)]
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pixels: Vec<Rgb>,
+    depth: Vec<u16>,
+}
+
+impl Frame {
+    pub fn new(w: usize, h: usize) -> Frame {
+        let w = if w > MAX_W { MAX_W } else { w };
+        let h = if h > MAX_H { MAX_H } else { h };
+        Frame { w, h, pixels: vec![BLACK; w * h], depth: vec![0u16; w * h] }
+    }
+
+    /// Writes the pixel when it is in the frame and `d` is at least as near as what is there.
+    pub fn put(&mut self, x: i32, y: i32, d: u16, c: Rgb) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let i = y as usize * self.w + x as usize;
+            if i < self.pixels.len() && i < self.depth.len() && d >= self.depth[i] {
+                self.pixels[i] = c;
+                self.depth[i] = d;
+            }
+        }
+    }
+
+    /// Black outside the frame.
+    pub fn get(&self, x: usize, y: usize) -> Rgb {
+        if x < self.w && y < self.h {
+            let i = y * self.w + x;
+            if i < self.pixels.len() { self.pixels[i] } else { BLACK }
+        } else {
+            BLACK
+        }
+    }
+
+    pub fn depth_at(&self, x: usize, y: usize) -> u16 {
+        if x < self.w && y < self.h {
+            let i = y * self.w + x;
+            if i < self.depth.len() { self.depth[i] } else { 0 }
+        } else {
+            0
+        }
+    }
+
+    /// Sets one row to a color at the farthest depth: used to paint the sky.
+    pub fn clear_row(&mut self, y: usize, c: Rgb) {
+        if y < self.h {
+            let mut x = 0;
+            while x < self.w {
+                let i = y * self.w + x;
+                if i < self.pixels.len() && i < self.depth.len() {
+                    self.pixels[i] = c;
+                    self.depth[i] = 0;
+                }
+                x += 1;
+            }
+        }
+    }
+
+    /// Replaces a pixel whatever its depth, keeping the depth: for glows painted after the scene.
+    pub fn blend(&mut self, x: i32, y: i32, c: Rgb, t: u32) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+            let i = y as usize * self.w + x as usize;
+            if i < self.pixels.len() {
+                self.pixels[i] = crate::color::mix(self.pixels[i], c, t);
+            }
+        }
+    }
+}
